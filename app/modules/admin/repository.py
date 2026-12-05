@@ -6,16 +6,26 @@ from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.common.enums import CardNetwork, CardStatus, CardType, KycStatus, UserStatus
+from app.common.enums import (
+    CardNetwork,
+    CardStatus,
+    CardType,
+    KycStatus,
+    PaymentMethod,
+    PaymentStatus,
+    UserStatus,
+)
 from app.modules.admin.models import AdminAuditLog
 from app.modules.cards.models import Card
 from app.modules.kyc.models import KycEvent
+from app.modules.payments.models import Payment, PaymentEvent
 from app.modules.users.models import User
 
 _DIGITS = re.compile(r"\D")
 _PHONE_QUERY = re.compile(r"[+\d\s-]+")
 MIN_PHONE_DIGITS = 4
 LAST4_LENGTH = 4
+_GATEWAY_ID = re.compile(r"(order|pay)_[A-Za-z0-9]{8,40}")
 
 
 def _like(text: str) -> str:
@@ -35,6 +45,17 @@ def _user_search(query: str) -> ColumnElement[bool]:
         func.lower(User.full_name).like(pattern, escape="\\"),
         User.email.like(pattern, escape="\\"),
     )
+
+
+def _payment_search(query: str) -> ColumnElement[bool]:
+    """A payment by its own id or the gateway's order/payment id, else by its owner."""
+    text = query.strip()
+    if _GATEWAY_ID.fullmatch(text):
+        return or_(Payment.gateway_order_id == text, Payment.gateway_payment_id == text)
+    try:
+        return Payment.id == uuid.UUID(text)
+    except ValueError:
+        return _user_search(text)
 
 
 class AdminRepository:
@@ -147,6 +168,65 @@ class AdminRepository:
             .where(*conditions)
         )
         return [(row[0], row[1]) for row in result.all()], total or 0
+
+    # ---- Payments
+
+    async def list_payments(
+        self,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        status: PaymentStatus | None,
+        method: PaymentMethod | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[tuple[Payment, Card | None, User]], int]:
+        """Newest payments first, each with its card and owner."""
+        conditions: list[ColumnElement[bool]] = []
+        if user_id is not None:
+            conditions.append(Payment.user_id == user_id)
+        if query:
+            conditions.append(_payment_search(query))
+        if status is not None:
+            conditions.append(Payment.status == status)
+        if method is not None:
+            conditions.append(Payment.method == method)
+
+        result = await self._session.execute(
+            select(Payment, Card, User)
+            .join(User, User.id == Payment.user_id)
+            .outerjoin(Card, Card.id == Payment.card_id)
+            .where(*conditions)
+            .order_by(Payment.created_at.desc(), Payment.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        total = await self._session.scalar(
+            select(func.count())
+            .select_from(Payment)
+            .join(User, User.id == Payment.user_id)
+            .where(*conditions)
+        )
+        return [(row[0], row[1], row[2]) for row in result.all()], total or 0
+
+    async def get_payment(self, payment_id: uuid.UUID) -> tuple[Payment, Card | None, User] | None:
+        row = (
+            await self._session.execute(
+                select(Payment, Card, User)
+                .join(User, User.id == Payment.user_id)
+                .outerjoin(Card, Card.id == Payment.card_id)
+                .where(Payment.id == payment_id)
+            )
+        ).first()
+        return (row[0], row[1], row[2]) if row else None
+
+    async def payment_events(self, payment_id: uuid.UUID) -> list[PaymentEvent]:
+        result = await self._session.scalars(
+            select(PaymentEvent)
+            .where(PaymentEvent.payment_id == payment_id)
+            .order_by(PaymentEvent.created_at, PaymentEvent.id)
+        )
+        return list(result)
 
     # ---- Audit
 

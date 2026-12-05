@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from enum import StrEnum
 
 from pydantic import Field, StrictInt
 
@@ -59,3 +60,19 @@ class PaymentRead(ResponseModel):
 class PaymentOrderCreated(ResponseModel):
     payment: PaymentRead
     checkout: CheckoutOptions
+
+
+class HistoryStatus(StrEnum):
+    """Filters for the payment history (payments never taken to checkout aren't listed)."""
+
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    REFUNDED = "refunded"
+
+
+class PaymentList(ResponseModel):
+    items: list[PaymentRead]
+    next_cursor: str | None = Field(
+        description="Pass as `cursor` for the next page; null when there are no more."
+    )

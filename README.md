@@ -157,6 +157,8 @@ Full interactive docs: http://localhost:8000/docs
 | GET | `/api/v1/admin/users?q=&kyc_status=&status=&limit=&offset=` | Admin | Everyone who signed up, newest first, with active card counts (searches are logged) |
 | GET | `/api/v1/admin/users/{user_id}` | Admin | One user: profile, KYC summary (who decided, why) and all cards (each opening is logged) |
 | GET | `/api/v1/admin/cards?q=&status=&network=&card_type=&limit=&offset=` | Admin | All saved cards with owners; `q` = last 4 digits, name, email or phone |
+| GET | `/api/v1/admin/payments?q=&user_id=&status=&method=&limit=&offset=` | Admin | All payments with owner and card, newest first; `q` = name, email, phone, payment id, `order_…` or `pay_…` |
+| GET | `/api/v1/admin/payments/{payment_id}` | Admin | One payment with gateway ids and every status change (each opening is logged) |
 | GET | `/api/v1/admin/kyc?status=&limit=&offset=` | Admin | Review queue, longest-waiting first (masked data only) |
 | GET | `/api/v1/admin/kyc/{user_id}` | Admin | A user's KYC details, checks and history (each opening is logged) |
 | POST | `/api/v1/admin/kyc/{user_id}/approve` | Admin | Approve: status becomes `verified` |
@@ -169,6 +171,7 @@ Full interactive docs: http://localhost:8000/docs
 | DELETE | `/api/v1/cards/{id}` | Bearer + KYC | Remove a card (and its token at the gateway) |
 | POST | `/api/v1/payments/orders` | Bearer + KYC + `Idempotency-Key` | Start a payment with a saved card: order + checkout options |
 | POST | `/api/v1/payments/{id}/verify` | Bearer + KYC | Send checkout's payment id + signature |
+| GET | `/api/v1/payments?status=&limit=&cursor=` | Bearer + KYC | Your payment history, newest first, a page at a time (`next_cursor`) |
 | GET | `/api/v1/payments/{id}` | Bearer + KYC | Payment status; checks with the gateway while unsettled |
 | POST | `/api/v1/webhooks/razorpay` | `X-Razorpay-Signature` | Razorpay events (called by Razorpay, not the app) |
 
@@ -256,12 +259,14 @@ Cross-site protection: the cookie endpoints need the header
 `ADMIN_ORIGINS`. CORS (with credentials) is open only to those origins. Every sign-in is
 kept in `admin_sessions` (time, IP, browser, how it ended).
 
-### Admin views of users and cards
+### Admin views of users, cards and payments
 
 Read-only. `q` searches phone numbers when it looks like one (4+ digits), otherwise names
 and emails; `%` and `_` are taken literally. Card responses never include gateway tokens
-or customer ids. Searches and opening a user are recorded in `admin_audit_logs` (admin,
-action, user, search text).
+or customer ids; payment responses never include the idempotency key or card token.
+Searches and opening a user or a payment are recorded in `admin_audit_logs` (admin,
+action, user, search text or payment id). Admins also see payments never taken to
+checkout (`created`), which the app's history leaves out.
 
 ### How auth works
 
@@ -297,6 +302,21 @@ action, user, search text).
 
 Card numbers and CVVs never reach this server: users type them into Razorpay's checkout.
 
+Trying cards locally: Razorpay's real checkout can't open with the fake gateway's key. With
+`PAYMENT_GATEWAY=fake` and `DEBUG=true` (never in production), the app's development build
+shows a stand-in checkout sheet that calls `POST /api/v1/payments/dev/checkout/{order_id}`
+(`app/modules/payments/dev_router.py`) with a test card (`visa_credit`, `mastercard_debit`,
+`rupay_debit`, `amex_credit`, `prepaid`, `expired`), `declined` and `save_card`. It answers
+with the payment id and signature checkout would return; the app then completes as usual.
+For a payment, `saved_card: "chosen"` pays with the saved card the user picked and
+`"other"` with a different saved card (the server must refuse and refund it). The router
+is only mounted in that case.
+
+New payment orders are limited per user per hour (`PAYMENT_ORDERS_PER_HOUR`, default 30;
+`429 payment_rate_limited` with `Retry-After`). Each order creates a gateway order, so this
+stops a script or a stuck app from flooding the gateway. Retries with the same
+Idempotency-Key don't count.
+
 ### How adding a card works
 
 1. `POST /cards/verifications` creates a ₹1 order. The app opens Razorpay checkout with the
@@ -331,6 +351,14 @@ Statuses: `created -> pending -> success -> refunded`, and `created/pending -> f
 `failed -> pending` is allowed because a user can retry on the same order in checkout.
 Every change is recorded in `payment_events`. Unpaid payments fail after
 `PAYMENT_EXPIRY_MINUTES`. Single payments are capped at `MAX_PAYMENT_AMOUNT_PAISE`.
+
+**History** (`GET /payments`): the user's own payments, newest first, 20 per page (up to
+50). Pages follow a cursor (the last payment's time and id), so payments arriving while
+the user scrolls never repeat or skip rows; a tampered cursor gets 422 `invalid_cursor`
+and can only move through the user's own list. `created` payments (checkout closed or
+never finished: nothing paid) aren't listed; if money did move, the webhook or polling
+moves them to `pending`/`success` and they appear. Filter with `status=success|pending|
+failed|refunded`. The list reads saved state only; opening a payment checks the gateway.
 
 ### Razorpay webhook
 

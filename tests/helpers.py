@@ -284,3 +284,51 @@ async def add_saved_card(
     assert response.json()["status"] == "verified", response.text
     saved: dict[str, Any] = response.json()["card"]
     return saved
+
+
+async def make_payment(
+    client: AsyncClient,
+    headers: dict[str, str],
+    gateway: "FakePaymentGateway",
+    card: dict[str, Any],
+    *,
+    amount_paise: int = 50_000,
+    outcome: str = "success",
+    description: str | None = None,
+) -> dict[str, Any]:
+    """A card payment with a saved card. outcome: "success", "failed", or "created"
+    (checkout never completed). Returns the payment as the API last showed it."""
+    from app.modules.payments.gateway.base import GatewayPaymentStatus  # noqa: PLC0415
+
+    body: dict[str, Any] = {"amount_paise": amount_paise, "card_id": card["id"]}
+    if description:
+        body["description"] = description
+    response = await client.post(
+        "/api/v1/payments/orders",
+        headers=headers | {"Idempotency-Key": new_idempotency_key()},
+        json=body,
+    )
+    assert response.status_code == 201, response.text
+    order = response.json()
+    if outcome == "created":
+        payment: dict[str, Any] = order["payment"]
+        return payment
+    customer_id = order["checkout"]["customer_id"]
+    token = next(
+        t
+        for t in gateway.tokens.values()
+        if t.customer_id == customer_id and t.card.last4 == card["last4"]
+    )
+    status = GatewayPaymentStatus.FAILED if outcome == "failed" else GatewayPaymentStatus.CAPTURED
+    result = gateway.complete_checkout(
+        order["checkout"]["order_id"], token_id=token.id, status=status
+    )
+    response = await client.post(
+        f"/api/v1/payments/{order['payment']['id']}/verify",
+        headers=headers,
+        json={"payment_id": result.payment_id, "signature": result.signature},
+    )
+    assert response.status_code == 200, response.text
+    payment = response.json()
+    assert payment["status"] == outcome, payment
+    return payment

@@ -1,19 +1,34 @@
-"""Read-only admin views of users and cards. Admin portal tokens only."""
+"""Read-only admin views of users, cards and payments. Admin portal tokens only."""
 
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
 
-from app.common.enums import CardNetwork, CardStatus, CardType, KycStatus, UserStatus
+from app.common.enums import (
+    CardNetwork,
+    CardStatus,
+    CardType,
+    KycStatus,
+    PaymentMethod,
+    PaymentStatus,
+    UserStatus,
+)
 from app.common.schemas import error_responses
 from app.modules.admin.dependencies import AdminConsoleServiceDep
-from app.modules.admin.schemas import AdminCardItem, AdminUserDetail, AdminUserItem, Page
+from app.modules.admin.schemas import (
+    AdminCardItem,
+    AdminPaymentDetail,
+    AdminPaymentItem,
+    AdminUserDetail,
+    AdminUserItem,
+    Page,
+)
 from app.modules.admin_auth.dependencies import CurrentAdmin
 
 router = APIRouter(
     prefix="/admin",
-    tags=["admin: users and cards"],
+    tags=["admin: users, cards and payments"],
     responses=error_responses(
         status.HTTP_401_UNAUTHORIZED,
         status.HTTP_403_FORBIDDEN,
@@ -80,3 +95,44 @@ async def list_cards(  # noqa: PLR0913  (query parameters)
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/payments")
+async def list_payments(  # noqa: PLR0913  (query parameters)
+    *,
+    admin: CurrentAdmin,
+    service: AdminConsoleServiceDep,
+    q: Annotated[
+        str | None,
+        Query(
+            alias="q",
+            min_length=2,
+            max_length=100,
+            description="Owner's name, email or phone, or a payment, order or gateway payment id.",
+        ),
+    ] = None,
+    user_id: Annotated[uuid.UUID | None, Query(description="One user's payments.")] = None,
+    payment_status: Annotated[PaymentStatus | None, Query(alias="status")] = None,
+    method: PaymentMethod | None = None,
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> Page[AdminPaymentItem]:
+    """All payments, newest first, including ones never taken to checkout ("created").
+    Searches are recorded."""
+    return await service.payments(
+        admin,
+        query=q,
+        user_id=user_id,
+        status=payment_status,
+        method=method,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/payments/{payment_id}", responses=error_responses(status.HTTP_404_NOT_FOUND))
+async def get_payment(
+    payment_id: uuid.UUID, admin: CurrentAdmin, service: AdminConsoleServiceDep
+) -> AdminPaymentDetail:
+    """One payment with every status change. Recorded."""
+    return await service.payment(admin, payment_id)

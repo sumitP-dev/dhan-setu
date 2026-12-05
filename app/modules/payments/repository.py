@@ -1,9 +1,12 @@
 import uuid
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.enums import PaymentStatus
+from app.modules.cards.models import Card
 from app.modules.payments.models import GatewayCustomer, Payment, PaymentEvent
 
 
@@ -40,6 +43,42 @@ class PaymentRepository:
         return await self._session.scalar(
             select(Payment).where(Payment.user_id == user_id, Payment.idempotency_key == key)
         )
+
+    async def count_since(self, user_id: uuid.UUID, since: datetime) -> int:
+        count = await self._session.scalar(
+            select(func.count())
+            .select_from(Payment)
+            .where(Payment.user_id == user_id, Payment.created_at >= since)
+        )
+        return count or 0
+
+    async def list_for_user(
+        self,
+        user_id: uuid.UUID,
+        *,
+        statuses: tuple[PaymentStatus, ...],
+        before: tuple[datetime, uuid.UUID] | None,
+        limit: int,
+    ) -> list[tuple[Payment, Card | None]]:
+        """The user's payments in `statuses`, newest first, each with the card it used.
+        `before` is the (created_at, id) of the last payment already shown."""
+        query = (
+            select(Payment, Card)
+            .outerjoin(Card, and_(Card.id == Payment.card_id, Card.user_id == Payment.user_id))
+            .where(Payment.user_id == user_id, Payment.status.in_(statuses))
+        )
+        if before is not None:
+            created_at, payment_id = before
+            query = query.where(
+                or_(
+                    Payment.created_at < created_at,
+                    and_(Payment.created_at == created_at, Payment.id < payment_id),
+                )
+            )
+        result = await self._session.execute(
+            query.order_by(Payment.created_at.desc(), Payment.id.desc()).limit(limit)
+        )
+        return [(row[0], row[1]) for row in result.all()]
 
     async def get(
         self, user_id: uuid.UUID, payment_id: uuid.UUID, *, for_update: bool = False

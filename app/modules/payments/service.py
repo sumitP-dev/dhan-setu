@@ -11,11 +11,13 @@ from app.common.exceptions import (
     ConflictError,
     InvalidInputError,
     NotFoundError,
+    TooManyRequestsError,
 )
 from app.core.config import Settings
 from app.core.database import utcnow
 from app.modules.cards.models import Card, CardVerification, card_expired
 from app.modules.cards.repository import CardRepository
+from app.modules.payments.cursor import decode_cursor, encode_cursor
 from app.modules.payments.gateway import PaymentGateway
 from app.modules.payments.gateway.base import (
     GatewayPayment,
@@ -137,6 +139,23 @@ class PaymentResult:
     card: Card | None
 
 
+# Payments the history shows. "created" means checkout was never completed (closed, or
+# still open): nothing was paid, so it isn't listed. If money did move, the webhook or
+# polling moves it to pending/success and it appears.
+HISTORY_STATUSES = (
+    PaymentStatus.PENDING,
+    PaymentStatus.SUCCESS,
+    PaymentStatus.FAILED,
+    PaymentStatus.REFUNDED,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PaymentPage:
+    items: list[PaymentResult]
+    next_cursor: str | None
+
+
 def payment_not_found() -> NotFoundError:
     return NotFoundError("Payment not found", code="payment_not_found")
 
@@ -181,6 +200,16 @@ class PaymentService:
         if request.amount_paise > self._settings.max_payment_amount_paise:
             raise InvalidInputError(
                 "This amount is above the limit for a single payment.", code="amount_too_large"
+            )
+        since = utcnow() - timedelta(hours=1)
+        if (
+            await self._payments.count_since(user.id, since)
+            >= self._settings.payment_orders_per_hour
+        ):
+            raise TooManyRequestsError(
+                "Too many payment attempts. Try again in a little while.",
+                code="payment_rate_limited",
+                retry_after_seconds=int(timedelta(minutes=10).total_seconds()),
             )
         card = await self._cards.get_active(user.id, request.card_id)
         if card is None:
@@ -268,6 +297,30 @@ class PaymentService:
                     except PaymentGatewayError:
                         logger.warning("Couldn't check payment %s with the gateway", payment.id)
         return await self._result(payment)
+
+    async def list_payments(
+        self,
+        user: User,
+        *,
+        status: PaymentStatus | None,
+        limit: int,
+        cursor: str | None,
+    ) -> PaymentPage:
+        """The user's payment history, newest first. Pass `next_cursor` back for more.
+        Only reads what's saved: open a payment (get_payment) to check it with the gateway."""
+        statuses = HISTORY_STATUSES if status is None else (status,)
+        rows = await self._payments.list_for_user(
+            user.id,
+            statuses=statuses,
+            before=decode_cursor(cursor) if cursor else None,
+            limit=limit + 1,  # one more, to know whether there's another page
+        )
+        page = rows[:limit]
+        last = page[-1][0] if page and len(rows) > limit else None
+        return PaymentPage(
+            items=[PaymentResult(payment, card) for payment, card in page],
+            next_cursor=encode_cursor(last.created_at, last.id) if last else None,
+        )
 
     async def settle_order(self, order_id: str) -> Payment | None:
         """Bring a payment up to date from the gateway by its order (webhooks).

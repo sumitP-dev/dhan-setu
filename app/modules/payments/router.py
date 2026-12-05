@@ -1,15 +1,19 @@
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 
+from app.common.enums import PaymentStatus
 from app.common.idempotency import IdempotencyKey
 from app.common.schemas import error_responses
 from app.modules.kyc.dependencies import VerifiedUser
 from app.modules.payments.dependencies import PaymentGatewayDep, PaymentServiceDep
 from app.modules.payments.schemas import (
     CheckoutOptions,
+    HistoryStatus,
     PaymentCard,
     PaymentCreate,
+    PaymentList,
     PaymentOrderCreated,
     PaymentRead,
     PaymentVerify,
@@ -45,6 +49,27 @@ def _payment_read(result: PaymentResult) -> PaymentRead:
         refund_status=payment.refund_status,
         created_at=payment.created_at,
         paid_at=payment.paid_at,
+    )
+
+
+@router.get("", responses=error_responses(status.HTTP_422_UNPROCESSABLE_CONTENT))
+async def list_payments(
+    user: VerifiedUser,
+    service: PaymentServiceDep,
+    payment_status: Annotated[HistoryStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+) -> PaymentList:
+    """Your payment history, newest first. Payments whose checkout was never completed
+    aren't listed. For the next page pass the `next_cursor` you got back."""
+    page = await service.list_payments(
+        user,
+        status=PaymentStatus(payment_status) if payment_status else None,
+        limit=limit,
+        cursor=cursor,
+    )
+    return PaymentList(
+        items=[_payment_read(result) for result in page.items], next_cursor=page.next_cursor
     )
 
 

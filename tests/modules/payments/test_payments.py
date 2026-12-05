@@ -285,6 +285,41 @@ async def test_amount_above_the_limit_is_refused(
     assert response.json()["error"]["code"] == "amount_too_large"
 
 
+async def test_too_many_new_orders_in_an_hour_are_refused(
+    app: FastAPI, client: AsyncClient, auth: dict[str, str], card: dict[str, Any]
+) -> None:
+    app.state.settings = make_settings(payment_orders_per_hour=2)
+    body = {"amount_paise": 10_000, "card_id": card["id"]}
+    first_key = new_idempotency_key()
+    assert (await create(client, auth, body, first_key)).status_code == 201
+    assert (await create(client, auth, body)).status_code == 201
+
+    refused = await create(client, auth, body)
+    assert refused.status_code == 429
+    assert refused.json()["error"]["code"] == "payment_rate_limited"
+    assert refused.headers["Retry-After"] == "600"
+
+    # Retrying an earlier request (same key and body) still answers: it isn't new.
+    assert (await create(client, auth, body, first_key)).status_code == 201
+
+
+async def test_the_order_limit_is_per_user(
+    app: FastAPI,
+    client: AsyncClient,
+    auth: dict[str, str],
+    other_auth: dict[str, str],
+    card: dict[str, Any],
+    gateway: FakePaymentGateway,
+) -> None:
+    app.state.settings = make_settings(payment_orders_per_hour=1)
+    other_card = await add_saved_card(client, other_auth, gateway)
+    assert (
+        await create(client, auth, {"amount_paise": 100, "card_id": card["id"]})
+    ).status_code == 201
+    response = await create(client, other_auth, {"amount_paise": 100, "card_id": other_card["id"]})
+    assert response.status_code == 201
+
+
 @pytest.mark.parametrize(
     "extra",
     [

@@ -98,6 +98,10 @@ class Settings(BaseSettings):
 
     # Payments. Amounts are integer paise (₹1 = 100).
     max_payment_amount_paise: int = Field(default=1_00_000_00, ge=100)  # ₹1,00,000
+    # New payment orders per user per hour. Each one creates a gateway order, so this
+    # stops a script (or a stuck app) from flooding the gateway. Retries with the same
+    # Idempotency-Key don't count.
+    payment_orders_per_hour: int = Field(default=30, gt=0, le=500)
     # Unpaid payments become failed after this long.
     payment_expiry_minutes: int = Field(default=30, gt=0)
     # Polling a payment checks with the gateway at most this often.
@@ -185,6 +189,13 @@ class Settings(BaseSettings):
         without a provider account. Only with the fake provider, DEBUG on, and never in
         production."""
         return self.kyc_provider == "fake" and self.debug and self.environment != "production"
+
+    @property
+    def fake_checkout_enabled(self) -> bool:
+        """Serve a stand-in for Razorpay's checkout, so cards and payments can be tried
+        end to end with the fake gateway. Only with the fake gateway, DEBUG on, and never
+        in production."""
+        return self.payment_gateway == "fake" and self.debug and self.environment != "production"
 
     @property
     def expose_dev_otp(self) -> bool:

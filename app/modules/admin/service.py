@@ -3,7 +3,15 @@
 import logging
 import uuid
 
-from app.common.enums import CardNetwork, CardStatus, CardType, KycStatus, UserStatus
+from app.common.enums import (
+    CardNetwork,
+    CardStatus,
+    CardType,
+    KycStatus,
+    PaymentMethod,
+    PaymentStatus,
+    UserStatus,
+)
 from app.common.exceptions import NotFoundError
 from app.core.database import utcnow
 from app.modules.admin.models import AdminAuditLog
@@ -13,11 +21,17 @@ from app.modules.admin.schemas import (
     AdminCardOwner,
     AdminCardRead,
     AdminKycSummary,
+    AdminPaymentCard,
+    AdminPaymentDetail,
+    AdminPaymentEvent,
+    AdminPaymentItem,
     AdminUserDetail,
     AdminUserItem,
     Page,
 )
 from app.modules.cards.models import Card
+from app.modules.payments.models import Payment
+from app.modules.payments.service import PAYMENT_FAILURE_MESSAGES
 from app.modules.users.models import User
 
 logger = logging.getLogger(__name__)
@@ -39,6 +53,41 @@ def _card(card: Card) -> AdminCardRead:
         status=card.status,
         created_at=card.created_at,
         removed_at=card.removed_at,
+    )
+
+
+def _owner(user: User) -> AdminCardOwner:
+    return AdminCardOwner(
+        id=user.id, full_name=user.full_name, phone=user.phone, kyc_status=user.kyc_status
+    )
+
+
+def _payment_item(payment: Payment, card: Card | None, owner: User) -> AdminPaymentItem:
+    code = payment.failure_code
+    return AdminPaymentItem(
+        id=payment.id,
+        status=payment.status,
+        amount_paise=payment.amount_paise,
+        currency=payment.currency,
+        method=payment.method,
+        description=payment.description,
+        card=AdminPaymentCard(
+            id=card.id,
+            last4=card.last4,
+            network=card.network,
+            card_type=card.card_type,
+            issuer=card.issuer,
+        )
+        if card
+        else None,
+        failure_code=code,
+        failure_message=PAYMENT_FAILURE_MESSAGES.get(code) if code else None,
+        refund_status=payment.refund_status,
+        gateway_order_id=payment.gateway_order_id,
+        gateway_payment_id=payment.gateway_payment_id,
+        created_at=payment.created_at,
+        paid_at=payment.paid_at,
+        owner=_owner(owner),
     )
 
 
@@ -130,18 +179,57 @@ class AdminConsoleService:
             offset=offset,
         )
         items = [
-            AdminCardItem(
-                **_card(card).model_dump(),
-                owner=AdminCardOwner(
-                    id=owner.id,
-                    full_name=owner.full_name,
-                    phone=owner.phone,
-                    kyc_status=owner.kyc_status,
-                ),
-            )
-            for card, owner in rows
+            AdminCardItem(**_card(card).model_dump(), owner=_owner(owner)) for card, owner in rows
         ]
         return Page[AdminCardItem](items=items, total=total, limit=limit, offset=offset)
+
+    async def payments(
+        self,
+        admin: User,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        status: PaymentStatus | None,
+        method: PaymentMethod | None,
+        limit: int,
+        offset: int,
+    ) -> Page[AdminPaymentItem]:
+        if query:
+            await self._audit(admin, "search_payments", detail=query)
+        rows, total = await self._repository.list_payments(
+            query=query,
+            user_id=user_id,
+            status=status,
+            method=method,
+            limit=limit,
+            offset=offset,
+        )
+        return Page[AdminPaymentItem](
+            items=[_payment_item(*row) for row in rows], total=total, limit=limit, offset=offset
+        )
+
+    async def payment(self, admin: User, payment_id: uuid.UUID) -> AdminPaymentDetail:
+        row = await self._repository.get_payment(payment_id)
+        if row is None:
+            raise NotFoundError("Payment not found", code="payment_not_found")
+        payment, card, owner = row
+        await self._audit(admin, "view_payment", target_user_id=owner.id, detail=str(payment.id))
+        events = await self._repository.payment_events(payment.id)
+        return AdminPaymentDetail(
+            **_payment_item(payment, card, owner).model_dump(),
+            gateway_refund_id=payment.gateway_refund_id,
+            updated_at=payment.updated_at,
+            events=[
+                AdminPaymentEvent(
+                    from_status=event.from_status,
+                    to_status=event.to_status,
+                    reason=event.reason,
+                    gateway_payment_id=event.gateway_payment_id,
+                    created_at=event.created_at,
+                )
+                for event in events
+            ],
+        )
 
     async def _audit(
         self,

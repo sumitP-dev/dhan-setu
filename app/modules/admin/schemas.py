@@ -5,7 +5,11 @@ from app.common.enums import (
     CardNetwork,
     CardStatus,
     CardType,
+    Currency,
     KycStatus,
+    PaymentMethod,
+    PaymentStatus,
+    RefundStatus,
     UserRole,
     UserStatus,
 )
@@ -79,3 +83,47 @@ class AdminCardOwner(ResponseModel):
 
 class AdminCardItem(AdminCardRead):
     owner: AdminCardOwner
+
+
+# ---- Payments
+
+
+class AdminPaymentCard(ResponseModel):
+    id: uuid.UUID
+    last4: str
+    network: CardNetwork
+    card_type: CardType
+    issuer: str | None
+
+
+class AdminPaymentItem(ResponseModel):
+    id: uuid.UUID
+    status: PaymentStatus
+    amount_paise: int
+    currency: Currency
+    method: PaymentMethod
+    description: str | None
+    card: AdminPaymentCard | None
+    failure_code: str | None
+    failure_message: str | None
+    refund_status: RefundStatus | None
+    # For finding the payment in the gateway's dashboard.
+    gateway_order_id: str
+    gateway_payment_id: str | None
+    created_at: datetime
+    paid_at: datetime | None
+    owner: AdminCardOwner
+
+
+class AdminPaymentEvent(ResponseModel):
+    from_status: PaymentStatus | None
+    to_status: PaymentStatus
+    reason: str
+    gateway_payment_id: str | None
+    created_at: datetime
+
+
+class AdminPaymentDetail(AdminPaymentItem):
+    gateway_refund_id: str | None
+    updated_at: datetime
+    events: list[AdminPaymentEvent]  # oldest first
