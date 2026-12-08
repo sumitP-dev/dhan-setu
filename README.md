@@ -158,7 +158,10 @@ Full interactive docs: http://localhost:8000/docs
 | GET | `/api/v1/admin/users/{user_id}` | Admin | One user: profile, KYC summary (who decided, why) and all cards (each opening is logged) |
 | GET | `/api/v1/admin/cards?q=&status=&network=&card_type=&limit=&offset=` | Admin | All saved cards with owners; `q` = last 4 digits, name, email or phone |
 | GET | `/api/v1/admin/payments?q=&user_id=&status=&method=&limit=&offset=` | Admin | All payments with owner and card, newest first; `q` = name, email, phone, payment id, `order_…` or `pay_…` |
-| GET | `/api/v1/admin/payments/{payment_id}` | Admin | One payment with gateway ids and every status change (each opening is logged) |
+| GET | `/api/v1/admin/payments/{payment_id}` | Admin | One payment with gateway ids, every status change and the bill it paid for, if any (each opening is logged) |
+| GET | `/api/v1/admin/bill-payments?q=&user_id=&status=&category=&needs_attention=&limit=&offset=` | Admin | All bill payments with their payment and owner, newest first; `q` = name, email, phone, biller, account number, bill number, BBPS reference or an id (searches are logged) |
+| GET | `/api/v1/admin/bill-payments/{id}` | Admin | One bill payment with the bill the biller sent and the user's payment (each opening is logged) |
+| POST | `/api/v1/admin/bill-payments/{id}/recheck` | Admin | Check an unfinished bill payment now, or carry on with a refund that didn't go through; 409 `bill_payment_settled` if final (logged) |
 | GET | `/api/v1/admin/kyc?status=&limit=&offset=` | Admin | Review queue, longest-waiting first (masked data only) |
 | GET | `/api/v1/admin/kyc/{user_id}` | Admin | A user's KYC details, checks and history (each opening is logged) |
 | POST | `/api/v1/admin/kyc/{user_id}/approve` | Admin | Approve: status becomes `verified` |
@@ -169,10 +172,18 @@ Full interactive docs: http://localhost:8000/docs
 | GET | `/api/v1/cards/verifications/{id}` | Bearer + KYC | Status of a card check |
 | PATCH | `/api/v1/cards/{id}/default` | Bearer + KYC | Make a card the default |
 | DELETE | `/api/v1/cards/{id}` | Bearer + KYC | Remove a card (and its token at the gateway) |
-| POST | `/api/v1/payments/orders` | Bearer + KYC + `Idempotency-Key` | Start a payment with a saved card: order + checkout options |
+| POST | `/api/v1/payments/orders` | Bearer + KYC + `Idempotency-Key` | Start a payment with a saved card or by UPI: order + checkout options |
 | POST | `/api/v1/payments/{id}/verify` | Bearer + KYC | Send checkout's payment id + signature |
 | GET | `/api/v1/payments?status=&limit=&cursor=` | Bearer + KYC | Your payment history, newest first, a page at a time (`next_cursor`) |
 | GET | `/api/v1/payments/{id}` | Bearer + KYC | Payment status; checks with the gateway while unsettled |
+| GET | `/api/v1/bbps/categories` | Bearer + KYC | Kinds of bills, with how many billers each has |
+| GET | `/api/v1/bbps/billers?category=&q=` | Bearer + KYC | Billers, with the account details each needs (`params`) |
+| GET | `/api/v1/bbps/billers/{biller_id}` | Bearer + KYC | One biller |
+| POST | `/api/v1/bbps/bills/fetch` | Bearer + KYC | Ask the biller for an account's bill; returns it with an `id` to pay |
+| POST | `/api/v1/bbps/payments` | Bearer + KYC + `Idempotency-Key` | Pay a fetched bill (`bill_id`) or a recharge, by card or UPI: bill payment + checkout options |
+| POST | `/api/v1/bbps/payments/{id}/verify` | Bearer + KYC | Send checkout's payment id + signature; then the biller is paid |
+| GET | `/api/v1/bbps/payments?limit=&cursor=` | Bearer + KYC | Your bill payments, newest first |
+| GET | `/api/v1/bbps/payments/{id}` | Bearer + KYC | Bill payment status; checks the payment and the biller while unsettled |
 | POST | `/api/v1/webhooks/razorpay` | `X-Razorpay-Signature` | Razorpay events (called by Razorpay, not the app) |
 
 ### KYC gate
@@ -360,6 +371,42 @@ never finished: nothing paid) aren't listed; if money did move, the webhook or p
 moves them to `pending`/`success` and they appear. Filter with `status=success|pending|
 failed|refunded`. The list reads saved state only; opening a payment checks the gateway.
 
+### How a bill payment works (BBPS)
+
+`BBPS_PROVIDER` picks the provider (code in `app/modules/bbps/provider/`): `fake` (default;
+test billers, nobody is paid; refused in production) or `none` (bill payments return 503
+`bbps_unavailable`). A real Bharat Connect provider plugs in behind the same interface.
+
+1. `GET /bbps/billers` lists billers and the details each needs (e.g. a 10-digit
+   `account_id`). `POST /bbps/bills/fetch` with `biller_id` and `params` asks the biller
+   for the bill. It is saved, so the amount always comes from the biller, never the app.
+   A fetched bill can be paid for `BILL_FETCH_VALID_MINUTES`; fetches are limited per user
+   (`BILL_FETCHES_PER_HOUR`).
+2. `POST /bbps/payments` with `bill_id`, `method` (`card` + `card_id`, or `upi`) and an
+   `Idempotency-Key`. It makes an ordinary payment for the bill's amount; the app opens
+   checkout with the returned `checkout`. Billers that send no bill (`fetch_supported:
+   false`, e.g. DTH) take `biller_id`, `params` and `amount_paise` instead.
+3. `POST /bbps/payments/{id}/verify` with checkout's result. Only once the payment has
+   succeeded is the biller paid, quoting the bill payment's id as our reference: the
+   provider pays each reference once, so retries never pay twice.
+
+Statuses: `awaiting_payment -> processing -> success` (with `bbps_txn_ref`), or `failed`:
+`payment_failed` (no money taken), `biller_declined` or `bill_already_paid` (the payment is
+refunded). If the provider can't be reached after the user paid, the bill payment stays
+`processing`; polling (`GET /bbps/payments/{id}`) or the payment's webhook asks the
+provider again and only resends what it never received. A bill is paid once: a second
+order for it that also gets paid is refunded.
+
+Admins (`/admin/bill-payments`) see every bill payment. `needs_attention=true` lists those
+still `processing` (the provider couldn't be reached and nobody opened them since) and
+those the biller refused whose refund hasn't gone through. `POST .../recheck` does what
+the app's polling does for the first, and for the second asks the gateway about the
+refund before trying it again, so nobody is refunded twice.
+
+Trying it with the fake provider: any account works, and its last 4 characters pick
+what happens: `0000` no such account, `1111` nothing due, `2222` the biller refuses (the
+user is refunded), `3333` pending at first, then successful when checked again.
+
 ### Razorpay webhook
 
 Razorpay calls `POST /api/v1/webhooks/razorpay` when payments and refunds change, so
@@ -374,6 +421,7 @@ payments and card checks finish even if the app closed before verifying.
 - If Razorpay can't be reached while handling, the response is 503 and nothing is recorded,
   so Razorpay's retry is handled normally. Signed but unusable events get 200 and are kept in
   `webhook_events` as `failed`. Payloads aren't stored (they hold customer details).
+- A payment for a bill also moves the bill along: once it succeeds, the biller is paid.
 - Events used: `payment.authorized`, `payment.captured`, `payment.failed`, `order.paid`,
   `refund.created`, `refund.processed`, `refund.failed`.
 

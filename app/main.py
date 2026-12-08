@@ -11,6 +11,7 @@ from app.core.database import create_db_engine, create_session_factory
 from app.core.encryption import FieldCipher, decode_master_key
 from app.core.logging import configure_logging
 from app.core.redis import create_redis_client
+from app.modules.bbps.provider import create_bbps_provider
 from app.modules.kyc.dev_router import router as kyc_dev_router
 from app.modules.kyc.provider import create_kyc_provider
 from app.modules.notifications.service import ConsoleSmsSender
@@ -25,6 +26,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         await app.state.payment_gateway.aclose()
         await app.state.kyc_provider.aclose()
+        await app.state.bbps_provider.aclose()
         await app.state.redis.aclose()
         await app.state.engine.dispose()
 
@@ -51,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sms_sender = ConsoleSmsSender(log_codes=settings.environment != "production")
     app.state.payment_gateway = create_payment_gateway(settings)
     app.state.kyc_provider = create_kyc_provider(settings)
+    app.state.bbps_provider = create_bbps_provider(settings)
     kyc_key = settings.kyc_encryption_key
     app.state.field_cipher = (
         FieldCipher(decode_master_key(kyc_key.get_secret_value())) if kyc_key else None

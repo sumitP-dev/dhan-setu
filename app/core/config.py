@@ -17,6 +17,9 @@ Environment = Literal["local", "test", "staging", "production"]
 PaymentGatewayName = Literal["razorpay", "fake"]
 # "none": no provider set up yet; KYC is unavailable and nobody can be verified.
 KycProviderName = Literal["fake", "none"]
+# "fake": test billers, no money reaches anyone (refused in production).
+# "none": no provider set up yet; bill payments are unavailable.
+BbpsProviderName = Literal["fake", "none"]
 
 
 class Settings(BaseSettings):
@@ -107,6 +110,13 @@ class Settings(BaseSettings):
     # Polling a payment checks with the gateway at most this often.
     payment_sync_interval_seconds: int = Field(default=5, gt=0)
 
+    # Bill payments (BBPS / Bharat Connect).
+    bbps_provider: BbpsProviderName = "fake"
+    # Bill fetches per user per hour. Each one is a call to the biller through BBPS.
+    bill_fetches_per_hour: int = Field(default=30, gt=0, le=200)
+    # A fetched bill can be paid for this long; after that it has to be fetched again.
+    bill_fetch_valid_minutes: int = Field(default=60, ge=5, le=1440)
+
     @field_validator("jwt_secret_key")
     @classmethod
     def _jwt_secret_long_enough(cls, value: SecretStr) -> SecretStr:
@@ -134,6 +144,13 @@ class Settings(BaseSettings):
         except ValueError as error:
             msg = f"KYC_ENCRYPTION_KEY {error}"
             raise ValueError(msg) from error
+        return self
+
+    @model_validator(mode="after")
+    def _bbps_provider_is_safe(self) -> "Settings":
+        if self.bbps_provider == "fake" and self.environment == "production":
+            msg = "BBPS_PROVIDER=fake is not allowed in production"
+            raise ValueError(msg)
         return self
 
     @model_validator(mode="after")

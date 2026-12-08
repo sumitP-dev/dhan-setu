@@ -19,6 +19,22 @@ class PaymentStatus(StrEnum):
     REFUNDED = "refunded"
 
 
+class BillCategory(StrEnum):
+    ELECTRICITY = "electricity"
+    MOBILE_POSTPAID = "mobile_postpaid"
+    BROADBAND = "broadband"
+    DTH = "dth"
+    GAS = "gas"
+    WATER = "water"
+
+
+class BillPaymentStatus(StrEnum):
+    AWAITING_PAYMENT = "awaiting_payment"  # checkout not completed yet
+    PROCESSING = "processing"  # paid; the biller hasn't confirmed yet
+    SUCCESS = "success"  # the biller confirmed
+    FAILED = "failed"  # failure_code says why; money taken is refunded
+
+
 class CardNetwork(StrEnum):
     VISA = "visa"
     MASTERCARD = "mastercard"

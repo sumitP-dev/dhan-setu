@@ -309,6 +309,13 @@ class PaymentService:
                         logger.warning("Couldn't check payment %s with the gateway", payment.id)
         return await self._result(payment)
 
+    async def load(self, user: User, payment_id: uuid.UUID) -> PaymentResult:
+        """The payment as saved, without checking with the gateway."""
+        payment = await self._payments.get(user.id, payment_id)
+        if payment is None:
+            raise payment_not_found()
+        return await self._result(payment)
+
     async def list_payments(
         self,
         user: User,
@@ -352,6 +359,41 @@ class PaymentService:
             await self._sync(payment)  # a refund made outside the app (dashboard)
         await self._payments.flush()
         return True
+
+    async def refund_payment(self, payment: Payment, *, reason: str) -> None:
+        """Give back all of a successful payment, e.g. when the biller refused the bill
+        it paid for. The caller holds the row lock. Safe to repeat: one refund at most.
+        The payment becomes refunded once the gateway confirms it."""
+        if payment.status != PaymentStatus.SUCCESS or payment.gateway_payment_id is None:
+            return
+        await self._refund(payment, payment.gateway_payment_id)
+        if payment.refund_status == RefundStatus.PROCESSED:
+            self._move(payment, PaymentStatus.REFUNDED, reason, payment.gateway_payment_id)
+        await self._payments.flush()
+
+    async def follow_up_refund(self, payment: Payment, *, reason: str) -> None:
+        """Admins: carry on with a refund of the whole payment that hasn't gone through:
+        never confirmed (pending: the call failed), refused (failed), or still waiting at
+        the gateway (requested: its webhook may have been missed). Asks the gateway first,
+        so a refund that was made is never made again. The caller holds the row lock.
+        Raises PaymentGatewayError if the gateway can't be reached."""
+        if payment.status != PaymentStatus.SUCCESS or payment.gateway_payment_id is None:
+            return
+        gateway_payment_id = payment.gateway_payment_id
+        if payment.refund_status == RefundStatus.REQUESTED and payment.gateway_refund_id:
+            refund = await self._gateway.fetch_refund(gateway_payment_id, payment.gateway_refund_id)
+            apply_refund_update(payment, refund)
+        elif payment.refund_status in {None, RefundStatus.PENDING, RefundStatus.FAILED}:
+            attempt = await self._gateway.fetch_payment(gateway_payment_id)
+            if attempt.status == GatewayPaymentStatus.REFUNDED:
+                # The unconfirmed call did refund it.
+                payment.refund_status = RefundStatus.PROCESSED
+            else:
+                payment.refund_status = None
+                await self._refund(payment, gateway_payment_id)
+        if payment.refund_status == RefundStatus.PROCESSED:
+            self._move(payment, PaymentStatus.REFUNDED, reason, gateway_payment_id)
+        await self._payments.flush()
 
     # ---- Settling
 

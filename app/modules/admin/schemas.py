@@ -1,7 +1,9 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from app.common.enums import (
+    BillCategory,
+    BillPaymentStatus,
     CardNetwork,
     CardStatus,
     CardType,
@@ -114,6 +116,7 @@ class AdminPaymentItem(ResponseModel):
     created_at: datetime
     paid_at: datetime | None
     owner: AdminCardOwner
+    bill_payment_id: uuid.UUID | None  # set when the payment paid a bill
 
 
 class AdminPaymentEvent(ResponseModel):
@@ -128,3 +131,68 @@ class AdminPaymentDetail(AdminPaymentItem):
     gateway_refund_id: str | None
     updated_at: datetime
     events: list[AdminPaymentEvent]  # oldest first
+
+
+# ---- Bill payments
+
+
+class AdminBillPaymentPayment(ResponseModel):
+    """The card or UPI payment the user made for the bill."""
+
+    id: uuid.UUID
+    status: PaymentStatus
+    method: PaymentMethod
+    card: AdminPaymentCard | None
+    payer_vpa: str | None
+    failure_code: str | None
+    refund_status: RefundStatus | None
+    gateway_order_id: str
+    gateway_payment_id: str | None
+    gateway_refund_id: str | None
+    paid_at: datetime | None
+
+
+class AdminBillPaymentItem(ResponseModel):
+    id: uuid.UUID
+    status: BillPaymentStatus
+    biller_id: str
+    biller_name: str
+    category: BillCategory
+    # The account details the user entered, e.g. {"account_id": "1234567890"}.
+    params: dict[str, str]
+    customer_name: str | None
+    bill_number: str | None
+    due_date: date | None
+    amount_paise: int
+    bbps_txn_ref: str | None
+    failure_code: str | None
+    failure_message: str | None  # as the user was told
+    # Still waiting for the biller, or refused with the money not yet given back.
+    needs_attention: bool
+    created_at: datetime
+    completed_at: datetime | None
+    payment: AdminBillPaymentPayment
+    owner: AdminCardOwner
+
+
+class AdminFetchedBill(ResponseModel):
+    """The bill as the biller sent it, before it was paid."""
+
+    id: uuid.UUID
+    customer_name: str | None
+    bill_number: str | None
+    bill_date: date | None
+    due_date: date | None
+    amount_paise: int
+    provider_reference: str
+    fetched_at: datetime
+    expires_at: datetime
+
+
+class AdminBillPaymentDetail(AdminBillPaymentItem):
+    sent_to_biller_at: datetime | None
+    updated_at: datetime
+    # Null for billers that send no bill (recharges).
+    fetched_bill: AdminFetchedBill | None
+    # Whether "Check now" can change anything: not final yet.
+    can_recheck: bool

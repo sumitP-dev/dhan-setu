@@ -33,7 +33,7 @@ router = APIRouter(
 _GATEWAY_ERRORS = (status.HTTP_502_BAD_GATEWAY, status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-def _payment_read(result: PaymentResult) -> PaymentRead:
+def payment_read(result: PaymentResult) -> PaymentRead:
     payment, card = result.payment, result.card
     code = payment.failure_code
     return PaymentRead(
@@ -70,7 +70,7 @@ async def list_payments(
         cursor=cursor,
     )
     return PaymentList(
-        items=[_payment_read(result) for result in page.items], next_cursor=page.next_cursor
+        items=[payment_read(result) for result in page.items], next_cursor=page.next_cursor
     )
 
 
@@ -108,7 +108,7 @@ async def create_payment_order(
     # The customer id comes from the chosen card, so checkout lists the user's saved cards.
     customer_id = result.card.gateway_customer_id if result.card else ""
     return PaymentOrderCreated(
-        payment=_payment_read(result),
+        payment=payment_read(result),
         checkout=CheckoutOptions(
             key_id=gateway.key_id,
             order_id=payment.gateway_order_id,
@@ -135,7 +135,7 @@ async def verify_payment(
     result = await service.verify_payment(
         user, payment_id, gateway_payment_id=body.payment_id, signature=body.signature
     )
-    return _payment_read(result)
+    return payment_read(result)
 
 
 @router.get(
@@ -146,4 +146,4 @@ async def get_payment(
     payment_id: uuid.UUID, user: VerifiedUser, service: PaymentServiceDep
 ) -> PaymentRead:
     """Payment status. Poll this while it's pending."""
-    return _payment_read(await service.get_payment(user, payment_id))
+    return payment_read(await service.get_payment(user, payment_id))

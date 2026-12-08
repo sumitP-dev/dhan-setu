@@ -104,6 +104,7 @@ def test_production_needs_https_public_url() -> None:
         "razorpay_key_secret": "live-key-secret",
         "razorpay_webhook_secret": "live-webhook-secret",
         "kyc_provider": "none",
+        "bbps_provider": "none",
     }
     with pytest.raises(ValidationError, match="PUBLIC_BASE_URL must be https"):
         make_settings(**production, public_base_url="http://api.dhansetu.example")

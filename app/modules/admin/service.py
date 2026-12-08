@@ -1,9 +1,12 @@
-"""Read-only views of users and cards for the admin portal."""
+"""Views of users, cards, payments and bill payments for the admin portal. The only
+change an admin can make here is asking for a bill payment to be checked again."""
 
 import logging
 import uuid
 
 from app.common.enums import (
+    BillCategory,
+    BillPaymentStatus,
     CardNetwork,
     CardStatus,
     CardType,
@@ -15,11 +18,15 @@ from app.common.enums import (
 from app.common.exceptions import NotFoundError
 from app.core.database import utcnow
 from app.modules.admin.models import AdminAuditLog
-from app.modules.admin.repository import AdminRepository, is_expired
+from app.modules.admin.repository import AdminRepository, BillPaymentRow, is_expired
 from app.modules.admin.schemas import (
+    AdminBillPaymentDetail,
+    AdminBillPaymentItem,
+    AdminBillPaymentPayment,
     AdminCardItem,
     AdminCardOwner,
     AdminCardRead,
+    AdminFetchedBill,
     AdminKycSummary,
     AdminPaymentCard,
     AdminPaymentDetail,
@@ -29,6 +36,8 @@ from app.modules.admin.schemas import (
     AdminUserItem,
     Page,
 )
+from app.modules.bbps.models import BillFetch
+from app.modules.bbps.service import BILL_FAILURE_MESSAGES, BbpsService
 from app.modules.cards.models import Card
 from app.modules.payments.models import Payment
 from app.modules.payments.service import PAYMENT_FAILURE_MESSAGES
@@ -62,7 +71,21 @@ def _owner(user: User) -> AdminCardOwner:
     )
 
 
-def _payment_item(payment: Payment, card: Card | None, owner: User) -> AdminPaymentItem:
+def _payment_card(card: Card | None) -> AdminPaymentCard | None:
+    if card is None:
+        return None
+    return AdminPaymentCard(
+        id=card.id,
+        last4=card.last4,
+        network=card.network,
+        card_type=card.card_type,
+        issuer=card.issuer,
+    )
+
+
+def _payment_item(
+    payment: Payment, card: Card | None, owner: User, bill_payment_id: uuid.UUID | None
+) -> AdminPaymentItem:
     code = payment.failure_code
     return AdminPaymentItem(
         id=payment.id,
@@ -71,15 +94,7 @@ def _payment_item(payment: Payment, card: Card | None, owner: User) -> AdminPaym
         currency=payment.currency,
         method=payment.method,
         description=payment.description,
-        card=AdminPaymentCard(
-            id=card.id,
-            last4=card.last4,
-            network=card.network,
-            card_type=card.card_type,
-            issuer=card.issuer,
-        )
-        if card
-        else None,
+        card=_payment_card(card),
         payer_vpa=payment.payer_vpa,
         failure_code=code,
         failure_message=PAYMENT_FAILURE_MESSAGES.get(code) if code else None,
@@ -89,6 +104,59 @@ def _payment_item(payment: Payment, card: Card | None, owner: User) -> AdminPaym
         created_at=payment.created_at,
         paid_at=payment.paid_at,
         owner=_owner(owner),
+        bill_payment_id=bill_payment_id,
+    )
+
+
+def _bill_payment_item(row: BillPaymentRow) -> AdminBillPaymentItem:
+    bill, payment, card, owner = row
+    code = bill.failure_code
+    return AdminBillPaymentItem(
+        id=bill.id,
+        status=bill.status,
+        biller_id=bill.biller_id,
+        biller_name=bill.biller_name,
+        category=bill.category,
+        params=dict(bill.params),
+        customer_name=bill.customer_name,
+        bill_number=bill.bill_number,
+        due_date=bill.due_date,
+        amount_paise=bill.amount_paise,
+        bbps_txn_ref=bill.bbps_txn_ref,
+        failure_code=code,
+        failure_message=BILL_FAILURE_MESSAGES.get(code) if code else None,
+        needs_attention=bill.status is BillPaymentStatus.PROCESSING
+        or (bill.status is BillPaymentStatus.FAILED and payment.status is PaymentStatus.SUCCESS),
+        created_at=bill.created_at,
+        completed_at=bill.completed_at,
+        payment=AdminBillPaymentPayment(
+            id=payment.id,
+            status=payment.status,
+            method=payment.method,
+            card=_payment_card(card),
+            payer_vpa=payment.payer_vpa,
+            failure_code=payment.failure_code,
+            refund_status=payment.refund_status,
+            gateway_order_id=payment.gateway_order_id,
+            gateway_payment_id=payment.gateway_payment_id,
+            gateway_refund_id=payment.gateway_refund_id,
+            paid_at=payment.paid_at,
+        ),
+        owner=_owner(owner),
+    )
+
+
+def _fetched_bill(fetch: BillFetch) -> AdminFetchedBill:
+    return AdminFetchedBill(
+        id=fetch.id,
+        customer_name=fetch.customer_name,
+        bill_number=fetch.bill_number,
+        bill_date=fetch.bill_date,
+        due_date=fetch.due_date,
+        amount_paise=fetch.amount_paise,
+        provider_reference=fetch.provider_reference,
+        fetched_at=fetch.created_at,
+        expires_at=fetch.expires_at,
     )
 
 
@@ -213,11 +281,11 @@ class AdminConsoleService:
         row = await self._repository.get_payment(payment_id)
         if row is None:
             raise NotFoundError("Payment not found", code="payment_not_found")
-        payment, card, owner = row
+        payment, card, owner, bill_payment_id = row
         await self._audit(admin, "view_payment", target_user_id=owner.id, detail=str(payment.id))
         events = await self._repository.payment_events(payment.id)
         return AdminPaymentDetail(
-            **_payment_item(payment, card, owner).model_dump(),
+            **_payment_item(payment, card, owner, bill_payment_id).model_dump(),
             gateway_refund_id=payment.gateway_refund_id,
             updated_at=payment.updated_at,
             events=[
@@ -231,6 +299,76 @@ class AdminConsoleService:
                 for event in events
             ],
         )
+
+    async def bill_payments(  # noqa: PLR0913  (filters)
+        self,
+        admin: User,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        status: BillPaymentStatus | None,
+        category: BillCategory | None,
+        attention: bool,
+        limit: int,
+        offset: int,
+    ) -> Page[AdminBillPaymentItem]:
+        if query:
+            await self._audit(admin, "search_bill_payments", detail=query)
+        rows, total = await self._repository.list_bill_payments(
+            query=query,
+            user_id=user_id,
+            status=status,
+            category=category,
+            attention=attention,
+            limit=limit,
+            offset=offset,
+        )
+        return Page[AdminBillPaymentItem](
+            items=[_bill_payment_item(row) for row in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def bill_payment(
+        self, admin: User, bill_payment_id: uuid.UUID, *, audit: bool = True
+    ) -> AdminBillPaymentDetail:
+        row = await self._repository.get_bill_payment(bill_payment_id)
+        if row is None:
+            raise NotFoundError("Bill payment not found", code="bill_payment_not_found")
+        bill, payment, _, owner = row
+        if audit:
+            await self._audit(
+                admin, "view_bill_payment", target_user_id=owner.id, detail=str(bill.id)
+            )
+        fetch = (
+            await self._repository.get_bill_fetch(bill.bill_fetch_id)
+            if bill.bill_fetch_id
+            else None
+        )
+        return AdminBillPaymentDetail(
+            **_bill_payment_item(row).model_dump(),
+            sent_to_biller_at=bill.sent_to_biller_at,
+            updated_at=bill.updated_at,
+            fetched_bill=_fetched_bill(fetch) if fetch else None,
+            can_recheck=BbpsService.can_recheck(bill, payment),
+        )
+
+    async def recheck_bill_payment(
+        self, admin: User, bill_payment_id: uuid.UUID, bills: BbpsService
+    ) -> AdminBillPaymentDetail:
+        """Check an unfinished bill payment with the gateway and the biller now."""
+        row = await self._repository.get_bill_payment(bill_payment_id)
+        if row is None:
+            raise NotFoundError("Bill payment not found", code="bill_payment_not_found")
+        await self._audit(
+            admin,
+            "recheck_bill_payment",
+            target_user_id=row[3].id,
+            detail=str(bill_payment_id),
+        )
+        await bills.recheck(bill_payment_id)
+        return await self.bill_payment(admin, bill_payment_id, audit=False)
 
     async def _audit(
         self,
