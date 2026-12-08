@@ -44,6 +44,7 @@ def _payment_read(result: PaymentResult) -> PaymentRead:
         method=payment.method,
         description=payment.description,
         card=PaymentCard.model_validate(card) if card else None,
+        payer_vpa=payment.payer_vpa,
         failure_code=code,
         failure_message=PAYMENT_FAILURE_MESSAGES.get(code) if code else None,
         refund_status=payment.refund_status,
@@ -90,13 +91,17 @@ async def create_payment_order(
     gateway: PaymentGatewayDep,
     idempotency_key: IdempotencyKey,
 ) -> PaymentOrderCreated:
-    """Start a card payment with a saved card. Retrying with the same Idempotency-Key and
-    body returns the same payment; a different body with that key is refused (409)."""
+    """Start a payment with a saved card (method=card, card_id) or by UPI (method=upi).
+    Retrying with the same Idempotency-Key and body returns the same payment; a different
+    body with that key is refused (409)."""
     result = await service.create_payment(
         user,
         idempotency_key,
         NewPayment(
-            amount_paise=body.amount_paise, card_id=body.card_id, description=body.description
+            amount_paise=body.amount_paise,
+            card_id=body.card_id,
+            description=body.description,
+            method=body.method,
         ),
     )
     payment = result.payment
@@ -105,7 +110,10 @@ async def create_payment_order(
     return PaymentOrderCreated(
         payment=_payment_read(result),
         checkout=CheckoutOptions(
-            key_id=gateway.key_id, order_id=payment.gateway_order_id, customer_id=customer_id
+            key_id=gateway.key_id,
+            order_id=payment.gateway_order_id,
+            customer_id=customer_id,
+            method=body.method,
         ),
     )
 

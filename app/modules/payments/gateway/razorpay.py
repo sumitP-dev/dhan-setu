@@ -112,6 +112,7 @@ class _Payment(_Body):
     card: _Card | None = None
     customer_id: str | None = None
     token_id: str | None = None
+    vpa: str | None = None
     error_code: str | None = None
     error_description: str | None = None
 
@@ -269,6 +270,7 @@ class RazorpayGateway:
             card=payment.card.to_card() if payment.card else None,
             customer_id=payment.customer_id,
             token_id=payment.token_id,
+            vpa=payment.vpa,
             error_code=payment.error_code,
             error_description=payment.error_description,
         )

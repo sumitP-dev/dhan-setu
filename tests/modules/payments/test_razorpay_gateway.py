@@ -121,6 +121,21 @@ async def test_fetch_payment_parses_card_details() -> None:
     assert payment.token_id == "token_4lsdksD31GaZ09"
 
 
+async def test_fetch_payment_parses_a_upi_payment() -> None:
+    # Razorpay's UPI payments have no card or token, and carry the payer's UPI ID.
+    body = payment_body(
+        method="upi", card=None, customer_id=None, token_id=None, vpa="asha@okhdfcbank"
+    )
+    gateway = make_gateway(respond(200, body), [])
+
+    payment = await gateway.fetch_payment("pay_29QQoUBi66xm2f")
+
+    assert payment.method == "upi"
+    assert payment.vpa == "asha@okhdfcbank"
+    assert payment.card is None
+    assert payment.token_id is None
+
+
 async def test_fetch_payment_refuses_a_different_payment() -> None:
     gateway = make_gateway(respond(200, payment_body(id="pay_SomeoneElse0001")))
 

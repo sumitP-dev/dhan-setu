@@ -104,6 +104,7 @@ class AdminPaymentItem(ResponseModel):
     method: PaymentMethod
     description: str | None
     card: AdminPaymentCard | None
+    payer_vpa: str | None  # UPI payments: the UPI ID that paid, if known
     failure_code: str | None
     failure_message: str | None
     refund_status: RefundStatus | None

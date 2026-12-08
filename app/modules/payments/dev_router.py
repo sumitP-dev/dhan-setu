@@ -78,6 +78,14 @@ class FakeCheckout(RequestModel):
             "their saved cards (the server must refuse and refund that). `card` is ignored."
         ),
     )
+    upi_vpa: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9._-]{2,64}@[A-Za-z]{2,32}$",
+        description=(
+            "Pay by UPI from this UPI ID instead of a card (`card`, `save_card` and "
+            "`saved_card` are ignored)."
+        ),
+    )
 
 
 class FakeCheckoutResult(ResponseModel):
@@ -98,7 +106,7 @@ async def fake_checkout(
     if not isinstance(gateway, FakePaymentGateway):
         raise NotFoundError("Not found")
     token_id = None
-    if body.saved_card is not None:
+    if body.saved_card is not None and body.upi_vpa is None:
         token_id = await _saved_token(db, gateway, order_id, body.saved_card)
     try:
         result = gateway.complete_checkout(
@@ -108,6 +116,7 @@ async def fake_checkout(
             customer_id=body.customer_id,
             save_card=body.save_card,
             token_id=token_id,
+            upi_vpa=body.upi_vpa,
         )
     except GatewayNotFoundError:
         raise NotFoundError("Order not found", code="order_not_found") from None

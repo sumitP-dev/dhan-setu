@@ -180,12 +180,33 @@ class FakePaymentGateway:
         customer_id: str | None = None,
         save_card: bool = False,
         token_id: str | None = None,
+        upi_vpa: str | None = None,
     ) -> CheckoutResult:
         """Pretend the user paid for order_id in checkout: with a new card (optionally
-        saving it), or with a saved card by passing its token_id."""
+        saving it), with a saved card by passing its token_id, or by UPI by passing the
+        payer's UPI ID as upi_vpa."""
         order = self.orders.get(order_id)
         if order is None:
             raise GatewayNotFoundError
+        failed = status == GatewayPaymentStatus.FAILED
+        if upi_vpa is not None:
+            upi_payment = GatewayPayment(
+                id=_new_id("pay"),
+                order_id=order.id,
+                amount_paise=order.amount_paise,
+                currency=order.currency,
+                status=status,
+                method="upi",
+                vpa=upi_vpa,
+                error_code="BAD_REQUEST_ERROR" if failed else None,
+                error_description="Payment declined by the payer's bank" if failed else None,
+            )
+            self.payments[upi_payment.id] = upi_payment
+            return CheckoutResult(
+                order_id=order.id,
+                payment_id=upi_payment.id,
+                signature=payment_signature(self._key_secret, order.id, upi_payment.id),
+            )
         if token_id is not None:
             saved = self.tokens[token_id]
             card, customer_id = saved.card, saved.customer_id
@@ -193,7 +214,6 @@ class FakePaymentGateway:
             token = GatewayCardToken(id=_new_id("token"), customer_id=customer_id, card=card)
             self.tokens[token.id] = token
             token_id = token.id
-        failed = status == GatewayPaymentStatus.FAILED
         payment = GatewayPayment(
             id=_new_id("pay"),
             order_id=order.id,

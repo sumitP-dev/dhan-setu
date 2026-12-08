@@ -76,6 +76,7 @@ class GatewayCustomerService:
 PAYMENT_FAILURE_MESSAGES = {
     "payment_failed": "The payment didn't go through. No money was taken.",
     "card_not_allowed": ("Pay with the saved card you picked. Any amount taken has been refunded."),
+    "method_not_allowed": ("Pay with UPI, as you chose. Any amount taken has been refunded."),
     "payment_expired": "The payment wasn't completed in time.",
 }
 
@@ -117,19 +118,21 @@ def apply_refund_update(row: "Payment | CardVerification", refund: GatewayRefund
 @dataclass(frozen=True, slots=True)
 class NewPayment:
     amount_paise: int
-    card_id: uuid.UUID
+    card_id: uuid.UUID | None
     description: str | None
+    method: PaymentMethod = PaymentMethod.CARD
 
     def request_hash(self) -> str:
-        canonical = json.dumps(
-            {
-                "amount_paise": self.amount_paise,
-                "card_id": str(self.card_id),
-                "description": self.description,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        fields: dict[str, object] = {
+            "amount_paise": self.amount_paise,
+            "card_id": str(self.card_id) if self.card_id else None,
+            "description": self.description,
+        }
+        # Card payments hash as they did before UPI existed, so retries of payments
+        # created then still match.
+        if self.method != PaymentMethod.CARD:
+            fields["method"] = str(self.method)
+        canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -161,16 +164,16 @@ def payment_not_found() -> NotFoundError:
 
 
 class PaymentService:
-    """Card payments with a saved card.
+    """Payments with a saved card or by UPI.
 
-    1. create_payment: a gateway order for the amount, tied to one saved card.
+    1. create_payment: a gateway order for the amount, tied to one saved card or to UPI.
     2. The app opens checkout; the user pays.
     3. verify_payment: checks the checkout signature, then asks the gateway what really
        happened. Polling (get_payment) and webhooks reach the same result through
        settle_order, so whichever arrives first wins and the rest change nothing.
 
-    The money is only accepted if it was paid with the chosen saved card; a payment with
-    any other card is never captured, or is refunded if it already was.
+    The money is only accepted if it was paid the way the user chose (the chosen saved
+    card, or UPI); any other payment is never captured, or is refunded if it already was.
     Once money may have moved, outcomes are saved and returned, never raised.
     """
 
@@ -211,17 +214,25 @@ class PaymentService:
                 code="payment_rate_limited",
                 retry_after_seconds=int(timedelta(minutes=10).total_seconds()),
             )
-        card = await self._cards.get_active(user.id, request.card_id)
-        if card is None:
-            raise NotFoundError("Card not found", code="card_not_found")
-        if card_expired(card.expiry_month, card.expiry_year, utcnow()):
-            raise InvalidInputError("This card has expired.", code="card_expired")
+        card = None
+        if request.method == PaymentMethod.CARD:
+            if request.card_id is None:
+                raise InvalidInputError("Choose a card to pay with.", code="card_required")
+            card = await self._cards.get_active(user.id, request.card_id)
+            if card is None:
+                raise NotFoundError("Card not found", code="card_not_found")
+            if card_expired(card.expiry_month, card.expiry_year, utcnow()):
+                raise InvalidInputError("This card has expired.", code="card_expired")
 
         payment_id = uuid.uuid4()
         order = await self._gateway.create_order(
             amount_paise=request.amount_paise,
             receipt=f"p_{payment_id.hex}",
-            notes={"purpose": "payment", "payment_id": str(payment_id)},
+            notes={
+                "purpose": "payment",
+                "payment_id": str(payment_id),
+                "method": str(request.method),
+            },
         )
         payment = Payment(
             id=payment_id,
@@ -230,10 +241,10 @@ class PaymentService:
             request_hash=request_hash,
             amount_paise=order.amount_paise,
             currency=Currency.INR,
-            method=PaymentMethod.CARD,
+            method=request.method,
             status=PaymentStatus.CREATED,
             description=request.description,
-            card_id=card.id,
+            card_id=card.id if card else None,
             gateway_order_id=order.id,
         )
         if not await self._payments.add_if_absent(payment):
@@ -402,9 +413,9 @@ class PaymentService:
         if payment.status in {PaymentStatus.SUCCESS, PaymentStatus.REFUNDED}:
             logger.error("Second payment %s on settled payment %s", attempt.id, payment.id)
             return
-        if not await self._paid_with_chosen_card(payment, attempt):
+        if not await self._paid_as_chosen(payment, attempt):
             # Not captured: the gateway releases the hold on its own. No money is taken.
-            self._fail_wrong_card(payment, attempt)
+            self._fail_wrong_method(payment, attempt)
             return
         self._move(payment, PaymentStatus.PENDING, reason, attempt.id)
         payment.gateway_payment_id = attempt.id
@@ -422,8 +433,8 @@ class PaymentService:
             if payment.gateway_payment_id != attempt.id:
                 logger.error("Second captured payment %s on %s", attempt.id, payment.id)
             return
-        if not await self._paid_with_chosen_card(payment, attempt):
-            self._fail_wrong_card(payment, attempt)
+        if not await self._paid_as_chosen(payment, attempt):
+            self._fail_wrong_method(payment, attempt)
             payment.gateway_payment_id = attempt.id
             await self._payments.flush()
             await self._refund(payment, attempt.id)
@@ -433,8 +444,12 @@ class PaymentService:
         payment.gateway_payment_id = attempt.id
         payment.failure_code = None
         payment.paid_at = utcnow()
+        if payment.method == PaymentMethod.UPI and attempt.vpa:
+            payment.payer_vpa = attempt.vpa[:100]
 
-    async def _paid_with_chosen_card(self, payment: Payment, attempt: GatewayPayment) -> bool:
+    async def _paid_as_chosen(self, payment: Payment, attempt: GatewayPayment) -> bool:
+        if payment.method == PaymentMethod.UPI:
+            return attempt.method == "upi"
         if payment.card_id is None or attempt.method != "card" or not attempt.token_id:
             return False
         card = await self._cards.get_by_id(payment.user_id, payment.card_id)
@@ -444,11 +459,12 @@ class PaymentService:
             and attempt.customer_id == card.gateway_customer_id
         )
 
-    def _fail_wrong_card(self, payment: Payment, attempt: GatewayPayment) -> None:
-        logger.warning("Payment %s was paid with a card that wasn't chosen", payment.id)
+    def _fail_wrong_method(self, payment: Payment, attempt: GatewayPayment) -> None:
+        code = "method_not_allowed" if payment.method == PaymentMethod.UPI else "card_not_allowed"
+        logger.warning("Payment %s was paid in a way that wasn't chosen (%s)", payment.id, code)
         if payment.status != PaymentStatus.FAILED:
-            self._move(payment, PaymentStatus.FAILED, "card_not_allowed", attempt.id)
-        payment.failure_code = "card_not_allowed"
+            self._move(payment, PaymentStatus.FAILED, code, attempt.id)
+        payment.failure_code = code
 
     async def _refund(self, payment: Payment, gateway_payment_id: str) -> None:
         if payment.refund_status is not None:

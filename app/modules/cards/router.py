@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Response, status
 
+from app.common.enums import PaymentMethod
 from app.common.idempotency import IdempotencyKey
 from app.common.schemas import error_responses
 from app.modules.cards.dependencies import CardServiceDep
@@ -73,6 +74,7 @@ async def start_card_verification(
             key_id=gateway.key_id,
             order_id=verification.gateway_order_id,
             customer_id=verification.gateway_customer_id,
+            method=PaymentMethod.CARD,
         ),
     )
 

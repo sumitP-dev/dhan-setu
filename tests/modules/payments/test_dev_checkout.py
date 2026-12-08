@@ -200,3 +200,50 @@ async def test_a_declined_saved_card_payment_fails(client: AsyncClient, auth: He
     )
     assert paid["status"] == "failed"
     assert paid["failure_code"] == "payment_failed"
+
+
+async def upi_order(client: AsyncClient, auth: Headers) -> dict[str, Any]:
+    response = await client.post(
+        f"{PAYMENTS}/orders",
+        headers=auth | {"Idempotency-Key": new_idempotency_key()},
+        json={"amount_paise": 25_000, "method": "upi"},
+    )
+    assert response.status_code == 201, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def test_pays_by_upi(client: AsyncClient, auth: Headers) -> None:
+    paid = await pay_order(client, auth, await upi_order(client, auth), upi_vpa="asha@okhdfcbank")
+
+    assert paid["status"] == "success"
+    assert paid["method"] == "upi"
+    assert paid["payer_vpa"] == "asha@okhdfcbank"
+
+
+async def test_a_declined_upi_payment_fails(client: AsyncClient, auth: Headers) -> None:
+    paid = await pay_order(
+        client, auth, await upi_order(client, auth), upi_vpa="asha@okhdfcbank", declined=True
+    )
+
+    assert paid["status"] == "failed"
+    assert paid["failure_code"] == "payment_failed"
+
+
+async def test_paying_a_upi_order_by_card_is_refused(client: AsyncClient, auth: Headers) -> None:
+    paid = await pay_order(client, auth, await upi_order(client, auth), card="visa_credit")
+
+    assert paid["status"] == "failed"
+    assert paid["failure_code"] == "method_not_allowed"
+    assert paid["refund_status"] == "processed"
+
+
+@pytest.mark.parametrize(
+    "vpa", ["no-at-sign", "a@", "@bank", "x@b4nk", "a b@bank", "a" * 65 + "@bank"]
+)
+async def test_upi_id_must_look_like_one(client: AsyncClient, auth: Headers, vpa: str) -> None:
+    created = await upi_order(client, auth)
+
+    response = await client.post(f"{DEV}/{created['checkout']['order_id']}", json={"upi_vpa": vpa})
+
+    assert response.status_code == 422

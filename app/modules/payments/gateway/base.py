@@ -119,6 +119,8 @@ class GatewayPayment:
     customer_id: str | None = None
     # Set when the user chose to save the card at checkout.
     token_id: str | None = None
+    # UPI payments: the payer's UPI ID, when the gateway reports it (intent flows may not).
+    vpa: str | None = None
     error_code: str | None = None
     error_description: str | None = None
 

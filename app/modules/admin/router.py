@@ -108,7 +108,8 @@ async def list_payments(  # noqa: PLR0913  (query parameters)
             alias="q",
             min_length=2,
             max_length=100,
-            description="Owner's name, email or phone, or a payment, order or gateway payment id.",
+            description="Owner's name, email or phone, a payer's whole UPI ID, or a payment, "
+            "order or gateway payment id.",
         ),
     ] = None,
     user_id: Annotated[uuid.UUID | None, Query(description="One user's payments.")] = None,

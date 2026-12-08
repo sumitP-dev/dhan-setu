@@ -48,14 +48,19 @@ def _user_search(query: str) -> ColumnElement[bool]:
 
 
 def _payment_search(query: str) -> ColumnElement[bool]:
-    """A payment by its own id or the gateway's order/payment id, else by its owner."""
+    """A payment by its own id, the gateway's order/payment id or the payer's UPI ID,
+    else by its owner. A UPI ID looks like an email, so "a@b" matches either."""
     text = query.strip()
     if _GATEWAY_ID.fullmatch(text):
         return or_(Payment.gateway_order_id == text, Payment.gateway_payment_id == text)
     try:
         return Payment.id == uuid.UUID(text)
     except ValueError:
-        return _user_search(text)
+        pass
+    if "@" in text:
+        # The whole UPI ID, not a part of it: the handle alone (@okhdfcbank) matches crowds.
+        return or_(func.lower(Payment.payer_vpa) == text.lower(), _user_search(text))
+    return _user_search(text)
 
 
 class AdminRepository:

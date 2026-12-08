@@ -49,6 +49,8 @@ class Payment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     card_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("cards.id", ondelete="RESTRICT"), index=True
     )
+    # UPI payments: the UPI ID that paid, when the gateway reports it.
+    payer_vpa: Mapped[str | None] = mapped_column(String(100))
     gateway_order_id: Mapped[str] = mapped_column(String(64), unique=True)
     gateway_payment_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     failure_code: Mapped[str | None] = mapped_column(String(64))

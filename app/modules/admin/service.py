@@ -80,6 +80,7 @@ def _payment_item(payment: Payment, card: Card | None, owner: User) -> AdminPaym
         )
         if card
         else None,
+        payer_vpa=payment.payer_vpa,
         failure_code=code,
         failure_message=PAYMENT_FAILURE_MESSAGES.get(code) if code else None,
         refund_status=payment.refund_status,
