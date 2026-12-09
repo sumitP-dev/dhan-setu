@@ -5,7 +5,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.enums import BillPaymentStatus, PaymentStatus
+from app.common.enums import BillPaymentStatus, PaymentStatus, RefundStatus
 from app.modules.bbps.models import BillFetch, BillPayment
 from app.modules.payments.models import Payment
 from app.modules.users.models import User
@@ -33,7 +33,7 @@ class BbpsRepository:
         query = select(BillFetch).where(BillFetch.user_id == user_id, BillFetch.id == fetch_id)
         if for_update:
             # Two payments of one bill are started one at a time.
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     def add_fetch(self, fetch: BillFetch) -> None:
@@ -55,7 +55,7 @@ class BbpsRepository:
             BillPayment.user_id == user_id, BillPayment.id == bill_payment_id
         )
         if for_update:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def get_any(self, bill_payment_id: uuid.UUID) -> BillPayment | None:
@@ -70,7 +70,7 @@ class BbpsRepository:
     ) -> BillPayment | None:
         query = select(BillPayment).where(BillPayment.payment_id == payment_id)
         if for_update:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def bill_paid_or_paying(
@@ -119,6 +119,42 @@ class BbpsRepository:
             query.order_by(BillPayment.created_at.desc(), BillPayment.id.desc()).limit(limit)
         )
         return list(result)
+
+    async def unfinished_ids(
+        self, *, changed_before: datetime, created_after: datetime, limit: int
+    ) -> list[uuid.UUID]:
+        """Bill payments the background sweep should check, least recently changed first:
+        - waiting for the biller's answer;
+        - refused by the biller while the user's money hasn't been given back, unless the
+          gateway refused the refund (that needs a person);
+        - still awaiting payment, created after created_after (checkout may have been paid
+          while the app was closed; older orders have expired).
+        Only those unchanged since changed_before, so an open app finishes its own."""
+        query = (
+            select(BillPayment.id)
+            .join(Payment, Payment.id == BillPayment.payment_id)
+            .where(
+                BillPayment.updated_at < changed_before,
+                or_(
+                    BillPayment.status == BillPaymentStatus.PROCESSING,
+                    and_(
+                        BillPayment.status == BillPaymentStatus.FAILED,
+                        Payment.status == PaymentStatus.SUCCESS,
+                        or_(
+                            Payment.refund_status.is_(None),
+                            Payment.refund_status != RefundStatus.FAILED,
+                        ),
+                    ),
+                    and_(
+                        BillPayment.status == BillPaymentStatus.AWAITING_PAYMENT,
+                        BillPayment.created_at > created_after,
+                    ),
+                ),
+            )
+            .order_by(BillPayment.updated_at, BillPayment.id)
+            .limit(limit)
+        )
+        return list(await self._session.scalars(query))
 
     async def flush(self) -> None:
         await self._session.flush()

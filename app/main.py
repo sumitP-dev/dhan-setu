@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,9 +11,11 @@ from app.common.exceptions import register_exception_handlers
 from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, create_session_factory
 from app.core.encryption import FieldCipher, decode_master_key
+from app.core.jobs import run_periodically
 from app.core.logging import configure_logging
 from app.core.redis import create_redis_client
 from app.modules.bbps.provider import create_bbps_provider
+from app.modules.bbps.sweeper import BillPaymentSweeper
 from app.modules.kyc.dev_router import router as kyc_dev_router
 from app.modules.kyc.provider import create_kyc_provider
 from app.modules.notifications.service import ConsoleSmsSender
@@ -19,11 +23,41 @@ from app.modules.payments.dev_router import router as payments_dev_router
 from app.modules.payments.gateway import create_payment_gateway
 
 
+def start_background_jobs(app: FastAPI) -> list[asyncio.Task[None]]:
+    settings: Settings = app.state.settings
+    tasks: list[asyncio.Task[None]] = []
+    if settings.bill_sweep_enabled and settings.bbps_provider != "none":
+        sweeper = BillPaymentSweeper(
+            session_factory=app.state.session_factory,
+            gateway=app.state.payment_gateway,
+            provider=app.state.bbps_provider,
+            settings=settings,
+        )
+        job = run_periodically(
+            "bill_payment_sweep",
+            sweeper.run,
+            interval_seconds=settings.bill_sweep_interval_seconds,
+            redis=app.state.redis,
+        )
+        tasks.append(asyncio.create_task(job, name="bill_payment_sweep"))
+    return tasks
+
+
+async def stop_background_jobs(tasks: list[asyncio.Task[None]]) -> None:
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.background_tasks = start_background_jobs(app)
     try:
         yield
     finally:
+        await stop_background_jobs(app.state.background_tasks)
         await app.state.payment_gateway.aclose()
         await app.state.kyc_provider.aclose()
         await app.state.bbps_provider.aclose()

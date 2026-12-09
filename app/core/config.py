@@ -116,6 +116,15 @@ class Settings(BaseSettings):
     bill_fetches_per_hour: int = Field(default=30, gt=0, le=200)
     # A fetched bill can be paid for this long; after that it has to be fetched again.
     bill_fetch_valid_minutes: int = Field(default=60, ge=5, le=1440)
+    # A background job finishes bill payments nobody is watching, the same way an admin's
+    # "Check now" does: waiting for the biller, refunds that didn't go through, and bills
+    # paid in checkout whose app closed before it told us.
+    bill_sweep_enabled: bool = True
+    bill_sweep_interval_seconds: int = Field(default=120, ge=10, le=3600)
+    # Bill payments changed more recently than this are left to the user's open app.
+    bill_sweep_min_age_seconds: int = Field(default=120, ge=0, le=3600)
+    # Most bill payments looked at in one run; the rest wait for the next one.
+    bill_sweep_batch_size: int = Field(default=100, gt=0, le=1000)
 
     @field_validator("jwt_secret_key")
     @classmethod

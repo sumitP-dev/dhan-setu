@@ -19,7 +19,7 @@ class GatewayCustomerRepository:
     ) -> GatewayCustomer | None:
         query = select(GatewayCustomer).where(GatewayCustomer.user_id == user_id)
         if for_update:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def add_if_absent(self, customer: GatewayCustomer) -> bool:
@@ -86,13 +86,13 @@ class PaymentRepository:
         query = select(Payment).where(Payment.user_id == user_id, Payment.id == payment_id)
         if for_update:
             # Verify, polling and webhooks for one payment run one at a time.
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def get_by_order_id(self, order_id: str, *, for_update: bool = False) -> Payment | None:
         query = select(Payment).where(Payment.gateway_order_id == order_id)
         if for_update:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def get_by_gateway_payment_id(
@@ -100,7 +100,7 @@ class PaymentRepository:
     ) -> Payment | None:
         query = select(Payment).where(Payment.gateway_payment_id == gateway_payment_id)
         if for_update:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
 
     async def add_if_absent(self, payment: Payment) -> bool:

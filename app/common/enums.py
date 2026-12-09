@@ -93,7 +93,7 @@ class CardVerificationStatus(StrEnum):
 
 
 class RefundStatus(StrEnum):
-    PENDING = "pending"  # not confirmed by the gateway yet; a reconciliation job retries it
+    PENDING = "pending"  # not confirmed yet; bills: retried by the sweep or an admin
     REQUESTED = "requested"  # the gateway accepted it and is processing
     PROCESSED = "processed"
     FAILED = "failed"

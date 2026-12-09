@@ -403,6 +403,23 @@ those the biller refused whose refund hasn't gone through. `POST .../recheck` do
 the app's polling does for the first, and for the second asks the gateway about the
 refund before trying it again, so nobody is refunded twice.
 
+A background job (`app/modules/bbps/sweeper.py`) runs the same recheck by itself every
+`BILL_SWEEP_INTERVAL_SECONDS` (default 2 minutes) inside the API process, so stuck bill
+payments finish without anyone pressing "Check now". It picks up, oldest change first and
+at most `BILL_SWEEP_BATCH_SIZE` per run:
+- bills still `processing` (the biller was unreachable or said "pending");
+- refused bills whose refund hasn't gone through, except refunds the gateway refused
+  (`refund_status=failed`): those stay in `needs_attention` for an admin;
+- bills still `awaiting_payment` from the last day (paid in checkout, but the app closed
+  and no webhook came).
+
+Bills changed in the last `BILL_SWEEP_MIN_AGE_SECONDS` are left to the user's open app.
+Each bill is checked in its own transaction; one that fails is logged and retried on the
+next run. With several API processes, a Redis lock (`jobs:bill_payment_sweep:lock`) lets
+one of them run each interval; row locks keep it safe even if two overlap. The server log
+shows each change, e.g. `Bill payment ...: processing (payment success) -> success
+(payment success)`. Turn it off with `BILL_SWEEP_ENABLED=false`.
+
 Trying it with the fake provider: any account works, and its last 4 characters pick
 what happens: `0000` no such account, `1111` nothing due, `2222` the biller refuses (the
 user is refunded), `3333` pending at first, then successful when checked again.
