@@ -103,3 +103,30 @@ class WebhookEventStatus(StrEnum):
     PROCESSED = "processed"
     IGNORED = "ignored"  # an event type or order we don't handle
     FAILED = "failed"  # signed, but unusable (bad payload, doesn't match our records)
+
+
+class SupportCategory(StrEnum):
+    PAYMENT = "payment"
+    BILL_PAYMENT = "bill_payment"
+    CARD = "card"
+    KYC = "kyc"
+    ACCOUNT = "account"
+    OTHER = "other"
+
+
+class SupportTicketStatus(StrEnum):
+    OPEN = "open"  # waiting for support
+    WAITING_ON_CUSTOMER = "waiting_on_customer"  # support replied
+    RESOLVED = "resolved"  # a new customer message opens it again
+
+
+class SupportHandler(StrEnum):
+    AI = "ai"  # the AI assistant answers
+    HUMAN = "human"  # in the admin inbox
+
+
+class SupportSender(StrEnum):
+    CUSTOMER = "customer"
+    AGENT = "agent"  # an admin
+    AI = "ai"  # the AI assistant
+    SYSTEM = "system"  # status notes, e.g. "marked as resolved"

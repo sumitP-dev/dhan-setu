@@ -184,6 +184,22 @@ Full interactive docs: http://localhost:8000/docs
 | POST | `/api/v1/bbps/payments/{id}/verify` | Bearer + KYC | Send checkout's payment id + signature; then the biller is paid |
 | GET | `/api/v1/bbps/payments?limit=&cursor=` | Bearer + KYC | Your bill payments, newest first |
 | GET | `/api/v1/bbps/payments/{id}` | Bearer + KYC | Bill payment status; checks the payment and the biller while unsettled |
+| POST | `/api/v1/support/tickets` | Bearer | Start a support chat with its first message; optional `payment_id` (one of yours) |
+| GET | `/api/v1/support/tickets?limit=&offset=` | Bearer | Your chats, most recently active first, with unread counts |
+| GET | `/api/v1/support/summary` | Bearer | How many chats have replies you haven't seen |
+| GET | `/api/v1/support/tickets/{id}` | Bearer | One chat, with the linked payment |
+| GET | `/api/v1/support/tickets/{id}/messages?after_seq=` | Bearer | Messages in order; poll with the last `seq` you have |
+| POST | `/api/v1/support/tickets/{id}/messages` | Bearer | Write in a chat (reopens a resolved one); optional `client_message_id` against duplicates |
+| POST | `/api/v1/support/tickets/{id}/read` | Bearer | Seen up to `seq` |
+| POST | `/api/v1/support/tickets/{id}/resolve` | Bearer | Close the chat |
+| GET | `/api/v1/admin/support/tickets?status=&handler=&assigned=any\|me\|unassigned&q=&limit=&offset=` | Admin | Support inbox, most recently active first (searches are logged) |
+| GET | `/api/v1/admin/support/summary` | Admin | Open chats, unassigned ones, and yours with unread messages |
+| GET | `/api/v1/admin/support/tickets/{id}` | Admin | One chat with customer and linked payment (each opening is logged) |
+| GET | `/api/v1/admin/support/tickets/{id}/messages?after_seq=` | Admin | Messages, with who wrote each |
+| POST | `/api/v1/admin/support/tickets/{id}/messages` | Admin | Reply; picks up an unassigned chat and takes it over from the AI assistant (logged) |
+| POST | `/api/v1/admin/support/tickets/{id}/assign` | Admin | Give the chat to an admin, or `null` for nobody (logged) |
+| POST | `/api/v1/admin/support/tickets/{id}/status` | Admin | `open`, `waiting_on_customer` or `resolved`; resolving tells the customer (logged) |
+| POST | `/api/v1/admin/support/tickets/{id}/read` | Admin | Seen up to `seq` |
 | POST | `/api/v1/webhooks/razorpay` | `X-Razorpay-Signature` | Razorpay events (called by Razorpay, not the app) |
 
 ### KYC gate
@@ -423,6 +439,25 @@ shows each change, e.g. `Bill payment ...: processing (payment success) -> succe
 Trying it with the fake provider: any account works, and its last 4 characters pick
 what happens: `0000` no such account, `1111` nothing due, `2222` the biller refuses (the
 user is refunded), `3333` pending at first, then successful when checked again.
+
+### Support chat
+
+Customers write from the app; admins answer from the portal's support inbox. Open to every
+signed-in customer, KYC or not (people often need help with KYC itself).
+
+- Messages are numbered per chat (`seq` 1, 2, 3...). The app and the portal poll
+  `.../messages?after_seq=<last seq>`; the reply also carries `latest_seq` and the chat's status.
+- Status: `open` (waiting for support) -> `waiting_on_customer` (support replied) -> `resolved`.
+  A customer message always sets it back to `open`. Resolving adds a note to the chat.
+- Unread counts come from each side's last seen `seq` (`POST .../read`).
+- Customers see admins as `support`, never by name. `handler` is `human` for now; the AI
+  assistant (next phase) will take chats first and hand them over to a person.
+- **Card numbers are never stored:** 13-19 digit numbers passing the Luhn check are replaced
+  with `[card number removed]` before saving (messages and subjects).
+- Limits: `SUPPORT_MAX_OPEN_TICKETS` open chats per customer (409 `too_many_open_tickets`),
+  `SUPPORT_MESSAGES_PER_MINUTE` (429 `too_many_messages`). Sending again with the same
+  `client_message_id` returns the stored message instead of adding it twice.
+- Admin openings, searches, replies, assignments and status changes go to `admin_audit_logs`.
 
 ### Razorpay webhook
 

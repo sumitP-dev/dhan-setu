@@ -10,6 +10,8 @@ from app.modules.health.router import router as health_router
 from app.modules.kyc.admin_router import router as kyc_admin_router
 from app.modules.kyc.router import router as kyc_router
 from app.modules.payments.router import router as payments_router
+from app.modules.support.admin_router import router as support_admin_router
+from app.modules.support.router import router as support_router
 from app.modules.users.router import router as users_router
 from app.modules.webhooks.router import router as webhooks_router
 
@@ -26,4 +28,6 @@ api_router.include_router(admin_console_router)
 api_router.include_router(cards_router)
 api_router.include_router(payments_router)
 api_router.include_router(bbps_router)
+api_router.include_router(support_router)
+api_router.include_router(support_admin_router)
 api_router.include_router(webhooks_router)

@@ -14,6 +14,7 @@ from app.modules.kyc.models import (
     KycSelfieSession,
 )
 from app.modules.payments.models import GatewayCustomer, Payment, PaymentEvent
+from app.modules.support.models import SupportMessage, SupportTicket
 from app.modules.users.models import User
 from app.modules.webhooks.models import WebhookEvent
 
@@ -35,6 +36,8 @@ __all__ = [
     "Payment",
     "PaymentEvent",
     "RefreshToken",
+    "SupportMessage",
+    "SupportTicket",
     "User",
     "WebhookEvent",
 ]

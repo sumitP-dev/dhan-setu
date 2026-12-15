@@ -126,6 +126,12 @@ class Settings(BaseSettings):
     # Most bill payments looked at in one run; the rest wait for the next one.
     bill_sweep_batch_size: int = Field(default=100, gt=0, le=1000)
 
+    # Customer support chat.
+    # Chats a customer can have open (not resolved) at once.
+    support_max_open_tickets: int = Field(default=5, gt=0, le=50)
+    # Messages a customer can send per minute, across all their chats.
+    support_messages_per_minute: int = Field(default=20, gt=0, le=200)
+
     @field_validator("jwt_secret_key")
     @classmethod
     def _jwt_secret_long_enough(cls, value: SecretStr) -> SecretStr:
