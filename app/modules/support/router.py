@@ -51,9 +51,10 @@ async def create_ticket(
     data: SupportTicketCreate,
 ) -> SupportTicketCreated:
     """Start a chat with its first message, optionally about one of your payments. When
-    the AI assistant is on, it answers first; its reply shows up in the messages."""
-    created = await service.create_ticket(user, data)
-    if assistant is not None and created.ticket.handler is SupportHandler.AI:
+    the AI assistant is on, it answers first; its reply shows up in the messages. Sending
+    again with the same client_message_id (a retry) returns the chat it already made."""
+    created, is_new = await service.create_ticket(user, data)
+    if assistant is not None and is_new and created.ticket.handler is SupportHandler.AI:
         # Runs after the response, once the chat is saved.
         background.add_task(assistant.reply, created.ticket.id)
     return created

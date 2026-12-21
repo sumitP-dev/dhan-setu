@@ -253,6 +253,24 @@ class SupportRepository:
             )
         )
 
+    async def get_first_message_by_client_id(
+        self, user_id: uuid.UUID, client_message_id: str
+    ) -> tuple[SupportTicket, SupportMessage] | None:
+        """The customer's chat that a retried "start chat" already made, if any."""
+        row = (
+            await self._session.execute(
+                select(SupportTicket, SupportMessage)
+                .join(SupportMessage, SupportMessage.ticket_id == SupportTicket.id)
+                .where(
+                    SupportTicket.user_id == user_id,
+                    SupportMessage.seq == 1,
+                    SupportMessage.client_message_id == client_message_id,
+                )
+                .limit(1)
+            )
+        ).first()
+        return (row[0], row[1]) if row else None
+
     async def list_messages(
         self, ticket_id: uuid.UUID, *, after_seq: int, limit: int
     ) -> Sequence[SupportMessage]:

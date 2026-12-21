@@ -85,7 +85,23 @@ class SupportService:
 
     # ---- Customer
 
-    async def create_ticket(self, user: User, data: SupportTicketCreate) -> SupportTicketCreated:
+    async def create_ticket(
+        self, user: User, data: SupportTicketCreate
+    ) -> tuple[SupportTicketCreated, bool]:
+        """Returns the chat, and whether it's new (a retry with the same first
+        client_message_id gets the chat it already made, not a second one)."""
+        if data.client_message_id is not None:
+            existing = await self._repository.get_first_message_by_client_id(
+                user.id, data.client_message_id
+            )
+            if existing is not None:
+                ticket, first = existing
+                return SupportTicketCreated(
+                    ticket=await self._customer_ticket(
+                        await self._repository.ticket_row(ticket, "customer")
+                    ),
+                    messages=[_customer_message(first)],
+                ), False
         open_count = await self._repository.count_open_for_user(user.id)
         if open_count >= self._settings.support_max_open_tickets:
             raise ConflictError(
@@ -129,7 +145,7 @@ class SupportService:
                 await self._repository.ticket_row(ticket, "customer")
             ),
             messages=[_customer_message(message)],
-        )
+        ), True
 
     async def tickets(self, user: User, *, limit: int, offset: int) -> SupportTicketPage:
         rows, total = await self._repository.list_for_user(user.id, limit=limit, offset=offset)

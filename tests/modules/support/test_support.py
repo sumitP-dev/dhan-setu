@@ -177,6 +177,20 @@ async def test_a_retried_message_is_stored_once(client: AsyncClient, asha: Heade
     assert (await get(client, url, asha))["latest_seq"] == 2
 
 
+async def test_a_retried_new_chat_is_made_once(
+    client: AsyncClient, asha: Headers, ravi: Headers
+) -> None:
+    one = await start_chat(client, asha, client_message_id="first-message-1")
+    again = await start_chat(client, asha, client_message_id="first-message-1")
+    assert again["ticket"]["id"] == one["ticket"]["id"]
+    assert again["messages"] == one["messages"]
+    assert (await get(client, TICKETS, asha))["total"] == 1
+
+    # The id only matches the same customer's chats.
+    other = await start_chat(client, ravi, client_message_id="first-message-1")
+    assert other["ticket"]["id"] != one["ticket"]["id"]
+
+
 async def test_chats_are_private(client: AsyncClient, asha: Headers, ravi: Headers) -> None:
     ticket_id = (await start_chat(client, asha))["ticket"]["id"]
     for method, path in (
