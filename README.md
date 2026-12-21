@@ -192,6 +192,7 @@ Full interactive docs: http://localhost:8000/docs
 | POST | `/api/v1/support/tickets/{id}/messages` | Bearer | Write in a chat (reopens a resolved one); optional `client_message_id` against duplicates |
 | POST | `/api/v1/support/tickets/{id}/read` | Bearer | Seen up to `seq` |
 | POST | `/api/v1/support/tickets/{id}/resolve` | Bearer | Close the chat |
+| POST | `/api/v1/support/tickets/{id}/handover` | Bearer | "Talk to a person": take the chat from the AI assistant |
 | GET | `/api/v1/admin/support/tickets?status=&handler=&assigned=any\|me\|unassigned&q=&limit=&offset=` | Admin | Support inbox, most recently active first (searches are logged) |
 | GET | `/api/v1/admin/support/summary` | Admin | Open chats, unassigned ones, and yours with unread messages |
 | GET | `/api/v1/admin/support/tickets/{id}` | Admin | One chat with customer and linked payment (each opening is logged) |
@@ -450,14 +451,51 @@ signed-in customer, KYC or not (people often need help with KYC itself).
 - Status: `open` (waiting for support) -> `waiting_on_customer` (support replied) -> `resolved`.
   A customer message always sets it back to `open`. Resolving adds a note to the chat.
 - Unread counts come from each side's last seen `seq` (`POST .../read`).
-- Customers see admins as `support`, never by name. `handler` is `human` for now; the AI
-  assistant (next phase) will take chats first and hand them over to a person.
+- Customers see admins as `support`, never by name, and the AI assistant as `assistant`.
+  `handler` says who answers: `ai` or `human`.
 - **Card numbers are never stored:** 13-19 digit numbers passing the Luhn check are replaced
   with `[card number removed]` before saving (messages and subjects).
 - Limits: `SUPPORT_MAX_OPEN_TICKETS` open chats per customer (409 `too_many_open_tickets`),
   `SUPPORT_MESSAGES_PER_MINUTE` (429 `too_many_messages`). Sending again with the same
   `client_message_id` returns the stored message instead of adding it twice.
 - Admin openings, searches, replies, assignments and status changes go to `admin_audit_logs`.
+
+### AI support assistant
+
+When `SUPPORT_AI_ENABLED=true`, new chats go to an AI assistant first (Claude Opus 5.5 on
+Anthropic's **Managed Agents**, a beta API: Anthropic runs the agent loop; this backend runs
+the assistant's tools). It answers app questions and hands the chat to a person when needed.
+Off by default; with it off, people answer every chat as before.
+
+- What it can do: answer from the FAQ in `app/modules/support/assistant/agent.py`; check the
+  status of **the payment linked to the chat** (with the gateway); re-check a stuck **bill
+  payment** linked to the chat (the same "Check now" admins have, never pays or refunds twice);
+  hand over to a person. It can't see the account, other payments, cards or KYC, and it can't
+  move money or change anything else. It has no shell, file or web tools.
+- It hands over for refunds/disputes, fraud, account changes, when unsure or when asked. The
+  app's "Talk to a person" (`POST .../handover`) and any admin reply take the chat over too.
+  The reason (`handover_reason`) and the assistant's note for the team (`handover_note`) show
+  in the admin chat.
+- Safety nets: if the API fails, the model declines, the per-chat spend cap
+  (`SUPPORT_AI_SESSION_BUDGET_CENTS`) or `SUPPORT_AI_MAX_TURNS` replies is reached, or a reply
+  is stuck, the chat goes to a person. A background job (every minute) finishes replies a
+  restart cut short; each reply is stored once.
+- Data: customer messages (card numbers masked first) go to Anthropic. One Managed Agents
+  session per chat; Anthropic keeps session history until it's deleted. Costs: tokens, plus
+  session runtime while a reply is being written (about $0.08 per hour of runtime).
+
+Set it up:
+
+```bash
+# 1. In .env: ANTHROPIC_API_KEY=sk-ant-...   (a Claude Console API key)
+# 2. Create the agent and its environment at Anthropic (prints two IDs):
+uv run python -m app.cli support-agent-setup
+# 3. In .env: SUPPORT_AGENT_ID=..., SUPPORT_ENVIRONMENT_ID=..., SUPPORT_AI_ENABLED=true
+```
+
+After editing the prompt or tools in `agent.py`, run `support-agent-setup` again: it updates
+the agent (a new version; new chats use it). On Render, set the same four variables in the
+service's Environment.
 
 ### Razorpay webhook
 

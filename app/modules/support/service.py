@@ -47,6 +47,23 @@ SUBJECT_FROM_MESSAGE_LENGTH = 60
 
 RESOLVED_BY_SUPPORT = "Support marked this chat as resolved. Reply here if you still need help."
 RESOLVED_BY_CUSTOMER = "You closed this chat. Reply here if you need more help."
+HANDED_OVER = "I've passed this chat to our support team. Someone will reply here soon."
+
+# Why a chat went from the AI assistant to a person (support_tickets.handover_reason).
+HANDOVER_REASONS = frozenset(
+    {
+        "customer_asked",  # the customer asked for a person
+        "refund_or_dispute",
+        "fraud_or_security",
+        "account_change",
+        "unsure",  # the assistant couldn't help
+        "other",
+        "turn_limit",  # SUPPORT_AI_MAX_TURNS reached
+        "assistant_unavailable",  # the assistant failed, timed out or hit its budget
+        "assistant_declined",  # the model declined to answer
+        "taken_over",  # an admin replied while the assistant had the chat
+    }
+)
 
 _CUSTOMER_SENDER: dict[SupportSender, CustomerSender] = {
     SupportSender.CUSTOMER: "customer",
@@ -87,8 +104,10 @@ class SupportService:
             subject=mask_card_numbers(data.subject) if data.subject else _subject_from(body),
             category=data.category,
             status=SupportTicketStatus.OPEN,
-            # The AI assistant takes chats first once it exists; until then, a person does.
-            handler=SupportHandler.HUMAN,
+            # The AI assistant answers first when it's set up; otherwise a person does.
+            handler=SupportHandler.AI
+            if self._settings.support_ai_enabled
+            else SupportHandler.HUMAN,
             payment_id=data.payment_id,
             message_count=0,
             customer_read_seq=0,
@@ -138,14 +157,15 @@ class SupportService:
 
     async def send(
         self, user: User, ticket_id: uuid.UUID, data: SupportMessageCreate
-    ) -> SupportMessageRead:
+    ) -> tuple[SupportMessageRead, bool]:
+        """Returns the message, and whether the AI assistant should answer it."""
         ticket = await self._customer_owned(user, ticket_id, for_update=True)
         if data.client_message_id is not None:
             existing = await self._repository.get_message_by_client_id(
                 ticket.id, data.client_message_id
             )
             if existing is not None:
-                return _customer_message(existing)
+                return _customer_message(existing), False
         await self._ensure_can_send(user)
         message = await self._append(
             ticket,
@@ -154,7 +174,14 @@ class SupportService:
             sender_user_id=user.id,
             client_message_id=data.client_message_id,
         )
-        return _customer_message(message)
+        return _customer_message(message), ticket.handler is SupportHandler.AI
+
+    async def ask_for_person(self, user: User, ticket_id: uuid.UUID) -> SupportTicketRead:
+        """The customer's "Talk to a person" button."""
+        ticket = await self._customer_owned(user, ticket_id, for_update=True)
+        if ticket.handler is SupportHandler.AI:
+            await self._hand_over(ticket, "customer_asked")
+        return await self._customer_ticket(await self._repository.ticket_row(ticket, "customer"))
 
     async def mark_read(self, user: User, ticket_id: uuid.UUID, seq: int) -> None:
         ticket = await self._customer_owned(user, ticket_id, for_update=True)
@@ -246,7 +273,10 @@ class SupportService:
                 return _admin_message(existing, admin)
         if ticket.assigned_admin_id is None:
             ticket.assigned_admin_id = admin.id
-        ticket.handler = SupportHandler.HUMAN
+        if ticket.handler is SupportHandler.AI:
+            ticket.handler = SupportHandler.HUMAN
+            ticket.handover_reason = ticket.handover_reason or "taken_over"
+            ticket.ai_turn_open = False
         message = await self._append(
             ticket,
             SupportSender.AGENT,
@@ -293,7 +323,76 @@ class SupportService:
         open_count, unassigned, mine_unread = await self._repository.admin_counts(admin.id)
         return AdminSupportSummary(open=open_count, unassigned=unassigned, mine_unread=mine_unread)
 
+    # ---- AI assistant (called by the assistant runner, outside any request)
+
+    async def assistant_ticket(
+        self, ticket_id: uuid.UUID, *, for_update: bool = False
+    ) -> SupportTicket:
+        return await self._ticket(ticket_id, for_update=for_update)
+
+    async def assistant_pending(self, ticket: SupportTicket) -> list[SupportMessage]:
+        """Customer messages the assistant hasn't read yet."""
+        items = await self._repository.list_messages(
+            ticket.id, after_seq=ticket.ai_seen_seq, limit=200
+        )
+        return [m for m in items if m.sender is SupportSender.CUSTOMER]
+
+    async def begin_assistant_turn(
+        self, ticket_id: uuid.UUID, *, session_id: str, read_up_to: int
+    ) -> bool:
+        """Mark a reply as started. False if a person has the chat by now."""
+        ticket = await self._ticket(ticket_id, for_update=True)
+        if ticket.handler is not SupportHandler.AI:
+            return False
+        ticket.ai_session_id = session_id
+        ticket.ai_seen_seq = max(ticket.ai_seen_seq, read_up_to)
+        ticket.ai_turn_open = True
+        ticket.ai_turns += 1
+        await self._repository.flush()
+        return True
+
+    async def add_assistant_message(self, ticket_id: uuid.UUID, text: str, event_id: str) -> bool:
+        """Store a reply once (event_id keeps a replayed event from adding it twice).
+        False if a person has taken the chat over: the reply is dropped."""
+        ticket = await self._ticket(ticket_id, for_update=True)
+        if ticket.handler is not SupportHandler.AI:
+            return False
+        if await self._repository.get_message_by_client_id(ticket.id, event_id) is not None:
+            return True
+        # ai_seen_seq stays: a customer message sent meanwhile is still unread.
+        await self._append(
+            ticket, SupportSender.AI, mask_card_numbers(text.strip()), client_message_id=event_id
+        )
+        return True
+
+    async def end_assistant_turn(self, ticket_id: uuid.UUID) -> None:
+        ticket = await self._ticket(ticket_id, for_update=True)
+        ticket.ai_turn_open = False
+        await self._repository.flush()
+
+    async def hand_over(
+        self, ticket_id: uuid.UUID, reason: str, *, note: str | None = None
+    ) -> bool:
+        """Give the chat to a person. False if it already has one."""
+        ticket = await self._ticket(ticket_id, for_update=True)
+        if ticket.handler is not SupportHandler.AI:
+            return False
+        if note:
+            ticket.handover_note = mask_card_numbers(note.strip())[:1000]
+        await self._hand_over(ticket, reason)
+        return True
+
     # ---- Internals
+
+    async def _hand_over(self, ticket: SupportTicket, reason: str) -> None:
+        ticket.handler = SupportHandler.HUMAN
+        ticket.handover_reason = reason if reason in HANDOVER_REASONS else "other"
+        ticket.ai_turn_open = False
+        await self._append(ticket, SupportSender.SYSTEM, HANDED_OVER)
+        # A person needs to answer now.
+        ticket.status = SupportTicketStatus.OPEN
+        ticket.resolved_at = None
+        logger.info("Support chat %s handed to a person: %s", ticket.id, ticket.handover_reason)
 
     async def _append(
         self,
@@ -414,6 +513,7 @@ class SupportService:
             **item.model_dump(),
             payment=await self._payment_summary(ticket.payment_id),
             handover_reason=ticket.handover_reason,
+            handover_note=ticket.handover_note,
             resolved_at=ticket.resolved_at,
             customer_read_seq=ticket.customer_read_seq,
         )

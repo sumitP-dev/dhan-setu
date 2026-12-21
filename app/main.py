@@ -21,6 +21,8 @@ from app.modules.kyc.provider import create_kyc_provider
 from app.modules.notifications.service import ConsoleSmsSender
 from app.modules.payments.dev_router import router as payments_dev_router
 from app.modules.payments.gateway import create_payment_gateway
+from app.modules.support.assistant.backend import AnthropicAssistantBackend
+from app.modules.support.assistant.runner import SupportAssistant
 
 
 def start_background_jobs(app: FastAPI) -> list[asyncio.Task[None]]:
@@ -40,6 +42,15 @@ def start_background_jobs(app: FastAPI) -> list[asyncio.Task[None]]:
             redis=app.state.redis,
         )
         tasks.append(asyncio.create_task(job, name="bill_payment_sweep"))
+    assistant: SupportAssistant | None = app.state.support_assistant
+    if assistant is not None:
+        job = run_periodically(
+            "support_assistant",
+            assistant.run_pending,
+            interval_seconds=60,
+            redis=app.state.redis,
+        )
+        tasks.append(asyncio.create_task(job, name="support_assistant"))
     return tasks
 
 
@@ -61,6 +72,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.payment_gateway.aclose()
         await app.state.kyc_provider.aclose()
         await app.state.bbps_provider.aclose()
+        if app.state.support_assistant_backend is not None:
+            await app.state.support_assistant_backend.aclose()
         await app.state.redis.aclose()
         await app.state.engine.dispose()
 
@@ -88,6 +101,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.payment_gateway = create_payment_gateway(settings)
     app.state.kyc_provider = create_kyc_provider(settings)
     app.state.bbps_provider = create_bbps_provider(settings)
+    app.state.support_assistant_backend = None
+    app.state.support_assistant = None
+    if settings.support_ai_enabled:
+        # The validator made sure these are set.
+        assert settings.anthropic_api_key is not None  # noqa: S101
+        assert settings.support_agent_id is not None  # noqa: S101
+        assert settings.support_environment_id is not None  # noqa: S101
+        app.state.support_assistant_backend = AnthropicAssistantBackend(
+            api_key=settings.anthropic_api_key.get_secret_value(),
+            agent_id=settings.support_agent_id,
+            environment_id=settings.support_environment_id,
+            budget_cents=settings.support_ai_session_budget_cents,
+        )
+        app.state.support_assistant = SupportAssistant(
+            session_factory=app.state.session_factory,
+            backend=app.state.support_assistant_backend,
+            redis=app.state.redis,
+            gateway=app.state.payment_gateway,
+            bbps_provider=app.state.bbps_provider,
+            settings=settings,
+        )
     kyc_key = settings.kyc_encryption_key
     app.state.field_cipher = (
         FieldCipher(decode_master_key(kyc_key.get_secret_value())) if kyc_key else None

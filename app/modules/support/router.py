@@ -4,11 +4,12 @@ often need help with KYC itself."""
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, BackgroundTasks, Query, status
 
+from app.common.enums import SupportHandler
 from app.common.schemas import error_responses
 from app.modules.auth.dependencies import CurrentUser
-from app.modules.support.dependencies import SupportServiceDep
+from app.modules.support.dependencies import SupportAssistantDep, SupportServiceDep
 from app.modules.support.schemas import (
     SupportMessageCreate,
     SupportMessageList,
@@ -43,10 +44,19 @@ _TICKET_ERRORS = error_responses(status.HTTP_404_NOT_FOUND, status.HTTP_422_UNPR
     ),
 )
 async def create_ticket(
-    user: CurrentUser, service: SupportServiceDep, data: SupportTicketCreate
+    user: CurrentUser,
+    service: SupportServiceDep,
+    assistant: SupportAssistantDep,
+    background: BackgroundTasks,
+    data: SupportTicketCreate,
 ) -> SupportTicketCreated:
-    """Start a chat with its first message, optionally about one of your payments."""
-    return await service.create_ticket(user, data)
+    """Start a chat with its first message, optionally about one of your payments. When
+    the AI assistant is on, it answers first; its reply shows up in the messages."""
+    created = await service.create_ticket(user, data)
+    if assistant is not None and created.ticket.handler is SupportHandler.AI:
+        # Runs after the response, once the chat is saved.
+        background.add_task(assistant.reply, created.ticket.id)
+    return created
 
 
 @router.get("/tickets", responses=error_responses(status.HTTP_422_UNPROCESSABLE_CONTENT))
@@ -96,10 +106,26 @@ async def list_messages(
     ),
 )
 async def send_message(
-    ticket_id: uuid.UUID, user: CurrentUser, service: SupportServiceDep, data: SupportMessageCreate
+    ticket_id: uuid.UUID,
+    user: CurrentUser,
+    service: SupportServiceDep,
+    assistant: SupportAssistantDep,
+    background: BackgroundTasks,
+    data: SupportMessageCreate,
 ) -> SupportMessageRead:
     """Write in a chat. Writing in a resolved chat opens it again."""
-    return await service.send(user, ticket_id, data)
+    message, assistant_answers = await service.send(user, ticket_id, data)
+    if assistant is not None and assistant_answers:
+        background.add_task(assistant.reply, ticket_id)
+    return message
+
+
+@router.post("/tickets/{ticket_id}/handover", responses=_TICKET_ERRORS)
+async def ask_for_person(
+    ticket_id: uuid.UUID, user: CurrentUser, service: SupportServiceDep
+) -> SupportTicketRead:
+    """Talk to a person instead of the AI assistant."""
+    return await service.ask_for_person(user, ticket_id)
 
 
 @router.post(

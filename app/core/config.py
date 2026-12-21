@@ -131,6 +131,31 @@ class Settings(BaseSettings):
     support_max_open_tickets: int = Field(default=5, gt=0, le=50)
     # Messages a customer can send per minute, across all their chats.
     support_messages_per_minute: int = Field(default=20, gt=0, le=200)
+    # The AI assistant (Claude, on Anthropic's Managed Agents) answers new chats first and
+    # hands them to a person when needed. Off unless set up: run
+    # `python -m app.cli support-agent-setup` once, then set the IDs it prints.
+    support_ai_enabled: bool = False
+    anthropic_api_key: SecretStr | None = None
+    support_agent_id: str | None = None
+    support_environment_id: str | None = None
+    # Assistant replies per chat before it goes to a person.
+    support_ai_max_turns: int = Field(default=12, gt=0, le=100)
+    # Spend cap per chat, in US cents at Anthropic's list prices (100 = $1.00).
+    support_ai_session_budget_cents: int = Field(default=100, ge=10, le=10_000)
+    # How long one reply may take before the background job tries again.
+    support_ai_turn_timeout_seconds: int = Field(default=120, ge=10, le=900)
+
+    @model_validator(mode="after")
+    def _check_support_ai(self) -> "Settings":
+        if self.support_ai_enabled and not (
+            self.anthropic_api_key and self.support_agent_id and self.support_environment_id
+        ):
+            msg = (
+                "SUPPORT_AI_ENABLED needs ANTHROPIC_API_KEY, SUPPORT_AGENT_ID and "
+                "SUPPORT_ENVIRONMENT_ID (run: python -m app.cli support-agent-setup)"
+            )
+            raise ValueError(msg)
+        return self
 
     @field_validator("jwt_secret_key")
     @classmethod

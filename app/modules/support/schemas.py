@@ -176,6 +176,8 @@ class AdminSupportTicketItem(ResponseModel):
 class AdminSupportTicketDetail(AdminSupportTicketItem):
     payment: SupportPaymentSummary | None
     handover_reason: str | None
+    # The AI assistant's summary for the team, when it handed the chat over.
+    handover_note: str | None
     resolved_at: datetime | None
     # The last message the customer has seen.
     customer_read_seq: int

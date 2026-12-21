@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20",
+    "anthropic>=2.21.0",
     "asyncpg>=0.32",
     "bcrypt>=5.0",
     "cryptography>=50.0.2",

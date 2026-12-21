@@ -310,3 +310,32 @@ class SupportRepository:
 
     def add_audit(self, log: AdminAuditLog) -> None:
         self._session.add(log)
+
+    # ---- AI assistant
+
+    async def assistant_work(
+        self, *, changed_before: datetime, limit: int
+    ) -> list[tuple[uuid.UUID, bool, datetime]]:
+        """Chats the assistant handles with a reply open, or a customer message it hasn't
+        read, untouched since changed_before: (id, reply open, updated_at)."""
+        unread = (
+            select(SupportMessage.id)
+            .where(
+                SupportMessage.ticket_id == SupportTicket.id,
+                SupportMessage.seq > SupportTicket.ai_seen_seq,
+                SupportMessage.sender == SupportSender.CUSTOMER,
+            )
+            .correlate(SupportTicket)
+            .exists()
+        )
+        rows = await self._session.execute(
+            select(SupportTicket.id, SupportTicket.ai_turn_open, SupportTicket.updated_at)
+            .where(
+                SupportTicket.handler == SupportHandler.AI,
+                SupportTicket.updated_at < changed_before,
+                or_(SupportTicket.ai_turn_open.is_(True), unread),
+            )
+            .order_by(SupportTicket.updated_at)
+            .limit(limit)
+        )
+        return [(row[0], row[1], row[2]) for row in rows]

@@ -1,7 +1,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.enums import SupportCategory, SupportHandler, SupportSender, SupportTicketStatus
@@ -32,6 +42,8 @@ class SupportTicket(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     # Why the AI assistant handed the chat to a person, e.g. "customer_asked".
     handover_reason: Mapped[str | None] = mapped_column(String(64))
+    # The assistant's note for the support team when it handed the chat over.
+    handover_note: Mapped[str | None] = mapped_column(Text)
     assigned_admin_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), index=True
     )
@@ -46,6 +58,14 @@ class SupportTicket(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     customer_read_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     admin_read_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The AI assistant's Managed Agents session for this chat.
+    ai_session_id: Mapped[str | None] = mapped_column(String(64))
+    # The last message number the assistant has read or written.
+    ai_seen_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # A reply is being written; the background job finishes it after a restart.
+    ai_turn_open: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Replies the assistant has written in this chat.
+    ai_turns: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     def __repr__(self) -> str:
         return f"SupportTicket(id={self.id!s}, status={self.status!s})"
