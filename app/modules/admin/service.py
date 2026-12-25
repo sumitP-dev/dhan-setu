@@ -1,10 +1,12 @@
-"""Views of users, cards, payments and bill payments for the admin portal. The only
-change an admin can make here is asking for a bill payment to be checked again."""
+"""Views of users, cards, payments, bill payments, beneficiaries and bank transfers for
+the admin portal. The only change an admin can make here is asking for a bill payment or
+a transfer to be checked again."""
 
 import logging
 import uuid
 
 from app.common.enums import (
+    BeneficiaryStatus,
     BillCategory,
     BillPaymentStatus,
     CardNetwork,
@@ -13,13 +15,22 @@ from app.common.enums import (
     KycStatus,
     PaymentMethod,
     PaymentStatus,
+    TransferStatus,
     UserStatus,
 )
 from app.common.exceptions import NotFoundError
 from app.core.database import utcnow
 from app.modules.admin.models import AdminAuditLog
-from app.modules.admin.repository import AdminRepository, BillPaymentRow, is_expired
+from app.modules.admin.repository import (
+    AdminRepository,
+    BillPaymentRow,
+    PaymentRow,
+    TransferRow,
+    is_expired,
+)
 from app.modules.admin.schemas import (
+    AdminBeneficiaryItem,
+    AdminBeneficiaryRead,
     AdminBillPaymentDetail,
     AdminBillPaymentItem,
     AdminBillPaymentPayment,
@@ -32,12 +43,16 @@ from app.modules.admin.schemas import (
     AdminPaymentDetail,
     AdminPaymentEvent,
     AdminPaymentItem,
+    AdminTransferDetail,
+    AdminTransferItem,
     AdminUserDetail,
     AdminUserItem,
     Page,
 )
 from app.modules.bbps.models import BillFetch
 from app.modules.bbps.service import BILL_FAILURE_MESSAGES, BbpsService
+from app.modules.beneficiaries.models import Beneficiary
+from app.modules.beneficiaries.transfers import TRANSFER_FAILURE_MESSAGES, TransferService
 from app.modules.cards.models import Card
 from app.modules.payments.models import Payment
 from app.modules.payments.service import PAYMENT_FAILURE_MESSAGES
@@ -83,9 +98,8 @@ def _payment_card(card: Card | None) -> AdminPaymentCard | None:
     )
 
 
-def _payment_item(
-    payment: Payment, card: Card | None, owner: User, bill_payment_id: uuid.UUID | None
-) -> AdminPaymentItem:
+def _payment_item(row: PaymentRow) -> AdminPaymentItem:
+    payment, card, owner, bill_payment_id, transfer_id = row
     code = payment.failure_code
     return AdminPaymentItem(
         id=payment.id,
@@ -105,6 +119,23 @@ def _payment_item(
         paid_at=payment.paid_at,
         owner=_owner(owner),
         bill_payment_id=bill_payment_id,
+        transfer_id=transfer_id,
+    )
+
+
+def _linked_payment(payment: Payment, card: Card | None) -> AdminBillPaymentPayment:
+    return AdminBillPaymentPayment(
+        id=payment.id,
+        status=payment.status,
+        method=payment.method,
+        card=_payment_card(card),
+        payer_vpa=payment.payer_vpa,
+        failure_code=payment.failure_code,
+        refund_status=payment.refund_status,
+        gateway_order_id=payment.gateway_order_id,
+        gateway_payment_id=payment.gateway_payment_id,
+        gateway_refund_id=payment.gateway_refund_id,
+        paid_at=payment.paid_at,
     )
 
 
@@ -129,19 +160,50 @@ def _bill_payment_item(row: BillPaymentRow) -> AdminBillPaymentItem:
         or (bill.status is BillPaymentStatus.FAILED and payment.status is PaymentStatus.SUCCESS),
         created_at=bill.created_at,
         completed_at=bill.completed_at,
-        payment=AdminBillPaymentPayment(
-            id=payment.id,
-            status=payment.status,
-            method=payment.method,
-            card=_payment_card(card),
-            payer_vpa=payment.payer_vpa,
-            failure_code=payment.failure_code,
-            refund_status=payment.refund_status,
-            gateway_order_id=payment.gateway_order_id,
-            gateway_payment_id=payment.gateway_payment_id,
-            gateway_refund_id=payment.gateway_refund_id,
-            paid_at=payment.paid_at,
-        ),
+        payment=_linked_payment(payment, card),
+        owner=_owner(owner),
+    )
+
+
+def _beneficiary(beneficiary: Beneficiary) -> AdminBeneficiaryRead:
+    return AdminBeneficiaryRead(
+        id=beneficiary.id,
+        name=beneficiary.name,
+        nickname=beneficiary.nickname,
+        registered_name=beneficiary.registered_name,
+        name_match=beneficiary.name_match,
+        ifsc=beneficiary.ifsc,
+        bank_name=beneficiary.bank_name,
+        branch=beneficiary.branch,
+        account_last4=beneficiary.account_last4,
+        status=beneficiary.status,
+        created_at=beneficiary.created_at,
+        removed_at=beneficiary.removed_at,
+    )
+
+
+def _transfer_item(row: TransferRow) -> AdminTransferItem:
+    transfer, payment, card, owner = row
+    code = transfer.failure_code
+    paid = payment.status is PaymentStatus.SUCCESS
+    return AdminTransferItem(
+        id=transfer.id,
+        status=transfer.status,
+        beneficiary_id=transfer.beneficiary_id,
+        beneficiary_name=transfer.beneficiary_name,
+        bank_name=transfer.bank_name,
+        ifsc=transfer.ifsc,
+        account_last4=transfer.account_last4,
+        amount_paise=transfer.amount_paise,
+        note=transfer.note,
+        utr=transfer.utr,
+        failure_code=code,
+        failure_message=TRANSFER_FAILURE_MESSAGES.get(code) if code else None,
+        needs_attention=transfer.status is TransferStatus.PROCESSING
+        or (paid and transfer.status in (TransferStatus.AWAITING_PAYMENT, TransferStatus.FAILED)),
+        created_at=transfer.created_at,
+        completed_at=transfer.completed_at,
+        payment=_linked_payment(payment, card),
         owner=_owner(owner),
     )
 
@@ -274,18 +336,18 @@ class AdminConsoleService:
             offset=offset,
         )
         return Page[AdminPaymentItem](
-            items=[_payment_item(*row) for row in rows], total=total, limit=limit, offset=offset
+            items=[_payment_item(row) for row in rows], total=total, limit=limit, offset=offset
         )
 
     async def payment(self, admin: User, payment_id: uuid.UUID) -> AdminPaymentDetail:
         row = await self._repository.get_payment(payment_id)
         if row is None:
             raise NotFoundError("Payment not found", code="payment_not_found")
-        payment, card, owner, bill_payment_id = row
+        payment, _, owner, _, _ = row
         await self._audit(admin, "view_payment", target_user_id=owner.id, detail=str(payment.id))
         events = await self._repository.payment_events(payment.id)
         return AdminPaymentDetail(
-            **_payment_item(payment, card, owner, bill_payment_id).model_dump(),
+            **_payment_item(row).model_dump(),
             gateway_refund_id=payment.gateway_refund_id,
             updated_at=payment.updated_at,
             events=[
@@ -369,6 +431,93 @@ class AdminConsoleService:
         )
         await bills.recheck(bill_payment_id)
         return await self.bill_payment(admin, bill_payment_id, audit=False)
+
+    # ---- Beneficiaries and bank transfers
+
+    async def beneficiaries(
+        self,
+        admin: User,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        status: BeneficiaryStatus | None,
+        limit: int,
+        offset: int,
+    ) -> Page[AdminBeneficiaryItem]:
+        if query:
+            await self._audit(admin, "search_beneficiaries", detail=query)
+        rows, total = await self._repository.list_beneficiaries(
+            query=query, user_id=user_id, status=status, limit=limit, offset=offset
+        )
+        items = [
+            AdminBeneficiaryItem(
+                **_beneficiary(beneficiary).model_dump(), transfers=count, owner=_owner(owner)
+            )
+            for beneficiary, owner, count in rows
+        ]
+        return Page[AdminBeneficiaryItem](items=items, total=total, limit=limit, offset=offset)
+
+    async def transfers(  # noqa: PLR0913  (filters)
+        self,
+        admin: User,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        beneficiary_id: uuid.UUID | None,
+        status: TransferStatus | None,
+        attention: bool,
+        limit: int,
+        offset: int,
+    ) -> Page[AdminTransferItem]:
+        if query:
+            await self._audit(admin, "search_transfers", detail=query)
+        rows, total = await self._repository.list_transfers(
+            query=query,
+            user_id=user_id,
+            beneficiary_id=beneficiary_id,
+            status=status,
+            attention=attention,
+            limit=limit,
+            offset=offset,
+        )
+        return Page[AdminTransferItem](
+            items=[_transfer_item(row) for row in rows], total=total, limit=limit, offset=offset
+        )
+
+    async def transfer(
+        self, admin: User, transfer_id: uuid.UUID, *, audit: bool = True
+    ) -> AdminTransferDetail:
+        row = await self._repository.get_transfer(transfer_id)
+        if row is None:
+            raise NotFoundError("Transfer not found", code="transfer_not_found")
+        transfer, payment, _, owner = row
+        if audit:
+            await self._audit(
+                admin, "view_transfer", target_user_id=owner.id, detail=str(transfer.id)
+            )
+        beneficiary = await self._repository.get_beneficiary(transfer.beneficiary_id)
+        if beneficiary is None:  # pragma: no cover  (foreign key)
+            raise NotFoundError("Transfer not found", code="transfer_not_found")
+        return AdminTransferDetail(
+            **_transfer_item(row).model_dump(),
+            sent_at=transfer.sent_at,
+            updated_at=transfer.updated_at,
+            beneficiary=_beneficiary(beneficiary),
+            can_recheck=TransferService.can_recheck(transfer, payment),
+        )
+
+    async def recheck_transfer(
+        self, admin: User, transfer_id: uuid.UUID, transfers: TransferService
+    ) -> AdminTransferDetail:
+        """Check an unfinished transfer with the gateway and the bank now."""
+        row = await self._repository.get_transfer(transfer_id)
+        if row is None:
+            raise NotFoundError("Transfer not found", code="transfer_not_found")
+        await self._audit(
+            admin, "recheck_transfer", target_user_id=row[3].id, detail=str(transfer_id)
+        )
+        await transfers.recheck(transfer_id)
+        return await self.transfer(admin, transfer_id, audit=False)
 
     async def _audit(
         self,

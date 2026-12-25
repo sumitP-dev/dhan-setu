@@ -1,12 +1,14 @@
 import re
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import ColumnElement, Select, String, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from app.common.enums import (
+    BeneficiaryStatus,
     BillCategory,
     BillPaymentStatus,
     CardNetwork,
@@ -15,10 +17,12 @@ from app.common.enums import (
     KycStatus,
     PaymentMethod,
     PaymentStatus,
+    TransferStatus,
     UserStatus,
 )
 from app.modules.admin.models import AdminAuditLog
 from app.modules.bbps.models import BillFetch, BillPayment
+from app.modules.beneficiaries.models import Beneficiary, BeneficiaryTransfer
 from app.modules.cards.models import Card
 from app.modules.kyc.models import KycEvent
 from app.modules.payments.models import Payment, PaymentEvent
@@ -31,6 +35,10 @@ LAST4_LENGTH = 4
 _GATEWAY_ID = re.compile(r"(order|pay)_[A-Za-z0-9]{8,40}")
 # An account number, bill number or BBPS reference: one word of letters and digits.
 _BILL_WORD = re.compile(r"[A-Za-z0-9]{4,40}")
+_IFSC = re.compile(r"[A-Za-z]{4}0[A-Za-z0-9]{6}")
+_LAST4 = re.compile(r"\d{4}")
+# A bank reference (UTR): one word of letters and digits.
+_UTR = re.compile(r"[A-Za-z0-9]{8,32}")
 
 
 def _like(text: str) -> str:
@@ -106,7 +114,90 @@ def needs_attention() -> ColumnElement[bool]:
     )
 
 
+def _bank_account_search(
+    query: str,
+    *,
+    ifsc: InstrumentedAttribute[str],
+    last4: InstrumentedAttribute[str],
+    names: list[Any],
+) -> list[ColumnElement[bool]]:
+    """Matches shared by beneficiaries and transfers: an IFSC, the account's last 4
+    digits (or a phone number), a name, or the owner."""
+    text = query.strip()
+    if _IFSC.fullmatch(text):
+        return [ifsc == text.upper()]
+    pattern = _like(text.lower())
+    matches = [_user_search(text), *(func.lower(name).like(pattern, escape="\\") for name in names)]
+    if _LAST4.fullmatch(text):
+        matches.append(last4 == text)
+    return matches
+
+
+def _beneficiary_search(query: str) -> ColumnElement[bool]:
+    """A beneficiary by its id, else by IFSC, last 4 digits, name, bank or owner."""
+    try:
+        return Beneficiary.id == uuid.UUID(query.strip())
+    except ValueError:
+        pass
+    return or_(
+        *_bank_account_search(
+            query,
+            ifsc=Beneficiary.ifsc,
+            last4=Beneficiary.account_last4,
+            names=[
+                Beneficiary.name,
+                Beneficiary.nickname,
+                Beneficiary.registered_name,
+                Beneficiary.bank_name,
+            ],
+        )
+    )
+
+
+def _transfer_search(query: str) -> ColumnElement[bool]:
+    """A transfer by its id, its payment's or its beneficiary's id, or the bank's
+    reference (UTR); else by IFSC, last 4 digits, the beneficiary's name or the payer."""
+    text = query.strip()
+    try:
+        wanted = uuid.UUID(text)
+    except ValueError:
+        pass
+    else:
+        return or_(
+            BeneficiaryTransfer.id == wanted,
+            BeneficiaryTransfer.payment_id == wanted,
+            BeneficiaryTransfer.beneficiary_id == wanted,
+        )
+    matches = _bank_account_search(
+        text,
+        ifsc=BeneficiaryTransfer.ifsc,
+        last4=BeneficiaryTransfer.account_last4,
+        names=[BeneficiaryTransfer.beneficiary_name],
+    )
+    if _UTR.fullmatch(text) and not _IFSC.fullmatch(text):
+        matches.append(BeneficiaryTransfer.utr == text.upper())
+    return or_(*matches)
+
+
+def transfer_needs_attention() -> ColumnElement[bool]:
+    """Transfers someone should look at: paid but not taken further, waiting for the
+    beneficiary's bank, or refused by the bank while the user's money hasn't been given
+    back yet."""
+    return or_(
+        BeneficiaryTransfer.status == TransferStatus.PROCESSING,
+        and_(
+            BeneficiaryTransfer.status.in_(
+                (TransferStatus.AWAITING_PAYMENT, TransferStatus.FAILED)
+            ),
+            Payment.status == PaymentStatus.SUCCESS,
+        ),
+    )
+
+
 BillPaymentRow = tuple[BillPayment, Payment, Card | None, User]
+TransferRow = tuple[BeneficiaryTransfer, Payment, Card | None, User]
+# A payment, its card and owner, and what it paid for (a bill or a transfer), if anything.
+PaymentRow = tuple[Payment, Card | None, User, uuid.UUID | None, uuid.UUID | None]
 
 
 class AdminRepository:
@@ -231,8 +322,9 @@ class AdminRepository:
         method: PaymentMethod | None,
         limit: int,
         offset: int,
-    ) -> tuple[list[tuple[Payment, Card | None, User, uuid.UUID | None]], int]:
-        """Newest payments first, each with its card, owner and the bill it paid for."""
+    ) -> tuple[list[PaymentRow], int]:
+        """Newest payments first, each with its card, owner and the bill or transfer it
+        paid for."""
         conditions: list[ColumnElement[bool]] = []
         if user_id is not None:
             conditions.append(Payment.user_id == user_id)
@@ -244,10 +336,7 @@ class AdminRepository:
             conditions.append(Payment.method == method)
 
         result = await self._session.execute(
-            select(Payment, Card, User, BillPayment.id)
-            .join(User, User.id == Payment.user_id)
-            .outerjoin(Card, Card.id == Payment.card_id)
-            .outerjoin(BillPayment, BillPayment.payment_id == Payment.id)
+            self._payments()
             .where(*conditions)
             .order_by(Payment.created_at.desc(), Payment.id)
             .limit(limit)
@@ -259,21 +348,23 @@ class AdminRepository:
             .join(User, User.id == Payment.user_id)
             .where(*conditions)
         )
-        return [(row[0], row[1], row[2], row[3]) for row in result.all()], total or 0
+        return [(row[0], row[1], row[2], row[3], row[4]) for row in result.all()], total or 0
 
-    async def get_payment(
-        self, payment_id: uuid.UUID
-    ) -> tuple[Payment, Card | None, User, uuid.UUID | None] | None:
+    @staticmethod
+    def _payments() -> Select[Payment, Card, User, uuid.UUID, uuid.UUID]:
+        return (
+            select(Payment, Card, User, BillPayment.id, BeneficiaryTransfer.id)
+            .join(User, User.id == Payment.user_id)
+            .outerjoin(Card, Card.id == Payment.card_id)
+            .outerjoin(BillPayment, BillPayment.payment_id == Payment.id)
+            .outerjoin(BeneficiaryTransfer, BeneficiaryTransfer.payment_id == Payment.id)
+        )
+
+    async def get_payment(self, payment_id: uuid.UUID) -> PaymentRow | None:
         row = (
-            await self._session.execute(
-                select(Payment, Card, User, BillPayment.id)
-                .join(User, User.id == Payment.user_id)
-                .outerjoin(Card, Card.id == Payment.card_id)
-                .outerjoin(BillPayment, BillPayment.payment_id == Payment.id)
-                .where(Payment.id == payment_id)
-            )
+            await self._session.execute(self._payments().where(Payment.id == payment_id))
         ).first()
-        return (row[0], row[1], row[2], row[3]) if row else None
+        return (row[0], row[1], row[2], row[3], row[4]) if row else None
 
     async def payment_events(self, payment_id: uuid.UUID) -> list[PaymentEvent]:
         result = await self._session.scalars(
@@ -344,6 +435,108 @@ class AdminRepository:
 
     async def get_bill_fetch(self, fetch_id: uuid.UUID) -> BillFetch | None:
         return await self._session.get(BillFetch, fetch_id)
+
+    # ---- Beneficiaries and bank transfers
+
+    async def list_beneficiaries(
+        self,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        status: BeneficiaryStatus | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[tuple[Beneficiary, User, int]], int]:
+        """Newest beneficiaries first, each with its owner and how many transfers it had."""
+        conditions: list[ColumnElement[bool]] = []
+        if user_id is not None:
+            conditions.append(Beneficiary.user_id == user_id)
+        if query:
+            conditions.append(_beneficiary_search(query))
+        if status is not None:
+            conditions.append(Beneficiary.status == status)
+
+        counts = (
+            select(BeneficiaryTransfer.beneficiary_id, func.count().label("transfers"))
+            .group_by(BeneficiaryTransfer.beneficiary_id)
+            .subquery()
+        )
+        result = await self._session.execute(
+            select(Beneficiary, User, func.coalesce(counts.c.transfers, 0))
+            .join(User, User.id == Beneficiary.user_id)
+            .outerjoin(counts, counts.c.beneficiary_id == Beneficiary.id)
+            .where(*conditions)
+            .order_by(Beneficiary.created_at.desc(), Beneficiary.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        total = await self._session.scalar(
+            select(func.count())
+            .select_from(Beneficiary)
+            .join(User, User.id == Beneficiary.user_id)
+            .where(*conditions)
+        )
+        return [(row[0], row[1], int(row[2])) for row in result.all()], total or 0
+
+    async def get_beneficiary(self, beneficiary_id: uuid.UUID) -> Beneficiary | None:
+        return await self._session.get(Beneficiary, beneficiary_id)
+
+    @staticmethod
+    def _transfers() -> Select[BeneficiaryTransfer, Payment, Card, User]:
+        return (
+            select(BeneficiaryTransfer, Payment, Card, User)
+            .join(Payment, Payment.id == BeneficiaryTransfer.payment_id)
+            .join(User, User.id == BeneficiaryTransfer.user_id)
+            .outerjoin(Card, Card.id == Payment.card_id)
+        )
+
+    async def list_transfers(
+        self,
+        *,
+        query: str | None,
+        user_id: uuid.UUID | None,
+        beneficiary_id: uuid.UUID | None,
+        status: TransferStatus | None,
+        attention: bool,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[TransferRow], int]:
+        """Newest transfers first, each with its payment, card and owner."""
+        conditions: list[ColumnElement[bool]] = []
+        if user_id is not None:
+            conditions.append(BeneficiaryTransfer.user_id == user_id)
+        if beneficiary_id is not None:
+            conditions.append(BeneficiaryTransfer.beneficiary_id == beneficiary_id)
+        if query:
+            conditions.append(_transfer_search(query))
+        if status is not None:
+            conditions.append(BeneficiaryTransfer.status == status)
+        if attention:
+            conditions.append(transfer_needs_attention())
+
+        result = await self._session.execute(
+            self._transfers()
+            .where(*conditions)
+            .order_by(BeneficiaryTransfer.created_at.desc(), BeneficiaryTransfer.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        total = await self._session.scalar(
+            select(func.count())
+            .select_from(BeneficiaryTransfer)
+            .join(Payment, Payment.id == BeneficiaryTransfer.payment_id)
+            .join(User, User.id == BeneficiaryTransfer.user_id)
+            .where(*conditions)
+        )
+        return [(row[0], row[1], row[2], row[3]) for row in result.all()], total or 0
+
+    async def get_transfer(self, transfer_id: uuid.UUID) -> TransferRow | None:
+        row = (
+            await self._session.execute(
+                self._transfers().where(BeneficiaryTransfer.id == transfer_id)
+            )
+        ).first()
+        return (row[0], row[1], row[2], row[3]) if row else None
 
     # ---- Audit
 

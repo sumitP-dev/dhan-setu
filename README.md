@@ -158,10 +158,14 @@ Full interactive docs: http://localhost:8000/docs
 | GET | `/api/v1/admin/users/{user_id}` | Admin | One user: profile, KYC summary (who decided, why) and all cards (each opening is logged) |
 | GET | `/api/v1/admin/cards?q=&status=&network=&card_type=&limit=&offset=` | Admin | All saved cards with owners; `q` = last 4 digits, name, email or phone |
 | GET | `/api/v1/admin/payments?q=&user_id=&status=&method=&limit=&offset=` | Admin | All payments with owner and card, newest first; `q` = name, email, phone, payment id, `order_…` or `pay_…` |
-| GET | `/api/v1/admin/payments/{payment_id}` | Admin | One payment with gateway ids, every status change and the bill it paid for, if any (each opening is logged) |
+| GET | `/api/v1/admin/payments/{payment_id}` | Admin | One payment with gateway ids, every status change and the bill or bank transfer it paid for, if any (each opening is logged) |
 | GET | `/api/v1/admin/bill-payments?q=&user_id=&status=&category=&needs_attention=&limit=&offset=` | Admin | All bill payments with their payment and owner, newest first; `q` = name, email, phone, biller, account number, bill number, BBPS reference or an id (searches are logged) |
 | GET | `/api/v1/admin/bill-payments/{id}` | Admin | One bill payment with the bill the biller sent and the user's payment (each opening is logged) |
 | POST | `/api/v1/admin/bill-payments/{id}/recheck` | Admin | Check an unfinished bill payment now, or carry on with a refund that didn't go through; 409 `bill_payment_settled` if final (logged) |
+| GET | `/api/v1/admin/beneficiaries?q=&user_id=&status=&limit=&offset=` | Admin | All saved bank accounts (removed ones too) with owner and transfer count; last 4 digits only; `q` = name, nickname, bank, IFSC, last 4, owner or id (searches are logged) |
+| GET | `/api/v1/admin/transfers?q=&user_id=&beneficiary_id=&status=&needs_attention=&limit=&offset=` | Admin | All bank transfers with their payment and owner, newest first; `q` = payer, beneficiary name, IFSC, last 4, UTR or a transfer/payment/beneficiary id (searches are logged) |
+| GET | `/api/v1/admin/transfers/{id}` | Admin | One transfer with the beneficiary as it is now and the user's payment (each opening is logged) |
+| POST | `/api/v1/admin/transfers/{id}/recheck` | Admin | Check an unfinished transfer now (payment, then the bank), or finish a refund that didn't go through; 409 `transfer_settled` if final (logged) |
 | GET | `/api/v1/admin/kyc?status=&limit=&offset=` | Admin | Review queue, longest-waiting first (masked data only) |
 | GET | `/api/v1/admin/kyc/{user_id}` | Admin | A user's KYC details, checks and history (each opening is logged) |
 | POST | `/api/v1/admin/kyc/{user_id}/approve` | Admin | Approve: status becomes `verified` |
@@ -498,6 +502,11 @@ refused in production) or `none` (transfers can't be started, so no money is tak
 
 A transfer copies the beneficiary's name, bank and last 4 digits, and still pays out if
 the beneficiary is removed after it was started.
+
+Admins (`/admin/beneficiaries`, `/admin/transfers`) see every saved account (last 4
+digits only, never the number) and every transfer. `needs_attention=true` lists transfers
+paid but not taken further, still waiting for the bank, or refused with the refund not
+through yet. `POST /admin/transfers/{id}/recheck` runs the same check as the sweep.
 
 The fake payout provider picks the outcome from the account number's last 4 digits:
 `5555` the bank refuses (refund), `6666` pending until the next check, `7777` the first

@@ -2,6 +2,7 @@ import uuid
 from datetime import date, datetime
 
 from app.common.enums import (
+    BeneficiaryStatus,
     BillCategory,
     BillPaymentStatus,
     CardNetwork,
@@ -9,9 +10,11 @@ from app.common.enums import (
     CardType,
     Currency,
     KycStatus,
+    NameMatch,
     PaymentMethod,
     PaymentStatus,
     RefundStatus,
+    TransferStatus,
     UserRole,
     UserStatus,
 )
@@ -117,6 +120,7 @@ class AdminPaymentItem(ResponseModel):
     paid_at: datetime | None
     owner: AdminCardOwner
     bill_payment_id: uuid.UUID | None  # set when the payment paid a bill
+    transfer_id: uuid.UUID | None  # set when the payment paid a bank transfer
 
 
 class AdminPaymentEvent(ResponseModel):
@@ -137,7 +141,7 @@ class AdminPaymentDetail(AdminPaymentItem):
 
 
 class AdminBillPaymentPayment(ResponseModel):
-    """The card or UPI payment the user made for the bill."""
+    """The card or UPI payment the user made for a bill or a bank transfer."""
 
     id: uuid.UUID
     status: PaymentStatus
@@ -195,4 +199,60 @@ class AdminBillPaymentDetail(AdminBillPaymentItem):
     # Null for billers that send no bill (recharges).
     fetched_bill: AdminFetchedBill | None
     # Whether "Check now" can change anything: not final yet.
+    can_recheck: bool
+
+
+# ---- Beneficiaries and bank transfers
+
+
+class AdminBeneficiaryRead(ResponseModel):
+    """A saved bank account. Only the last 4 digits: never the account number."""
+
+    id: uuid.UUID
+    name: str  # as the user typed it
+    nickname: str | None
+    registered_name: str  # as the bank has it
+    name_match: NameMatch
+    ifsc: str
+    bank_name: str
+    branch: str
+    account_last4: str
+    status: BeneficiaryStatus
+    created_at: datetime
+    removed_at: datetime | None
+
+
+class AdminBeneficiaryItem(AdminBeneficiaryRead):
+    transfers: int  # how many transfers were started to it, whatever happened to them
+    owner: AdminCardOwner
+
+
+class AdminTransferItem(ResponseModel):
+    id: uuid.UUID
+    status: TransferStatus
+    beneficiary_id: uuid.UUID
+    # Copied when the transfer was made, so they stay as they were.
+    beneficiary_name: str
+    bank_name: str
+    ifsc: str
+    account_last4: str
+    amount_paise: int
+    note: str | None
+    utr: str | None  # the bank's reference, once the money arrived
+    failure_code: str | None
+    failure_message: str | None  # as the user was told
+    # Paid but not taken further, waiting for the bank, or refused by the bank with the
+    # money not yet given back.
+    needs_attention: bool
+    created_at: datetime
+    completed_at: datetime | None
+    payment: AdminBillPaymentPayment
+    owner: AdminCardOwner
+
+
+class AdminTransferDetail(AdminTransferItem):
+    sent_at: datetime | None  # when the payout was sent to the bank
+    updated_at: datetime
+    beneficiary: AdminBeneficiaryRead  # as it is now (it may have been removed since)
+    # Whether "Check now" can change anything: not final yet, or a refund to finish.
     can_recheck: bool
