@@ -13,6 +13,7 @@ from app.modules.support.schemas import (
     AdminSupportAssign,
     AdminSupportMessageList,
     AdminSupportMessageRead,
+    AdminSupportPerson,
     AdminSupportStatusUpdate,
     AdminSupportSummary,
     AdminSupportTicketDetail,
@@ -67,6 +68,12 @@ async def list_tickets(  # noqa: PLR0913  (query parameters)
 async def summary(admin: CurrentAdmin, service: SupportServiceDep) -> AdminSupportSummary:
     """Counts for the sidebar."""
     return await service.admin_summary(admin)
+
+
+@router.get("/admins")
+async def admins(_admin: CurrentAdmin, service: SupportServiceDep) -> list[AdminSupportPerson]:
+    """Active admins, by name, to assign chats to."""
+    return await service.admin_people()
 
 
 @router.get("/tickets/{ticket_id}", responses=_NOT_FOUND)

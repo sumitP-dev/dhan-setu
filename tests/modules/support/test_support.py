@@ -279,10 +279,30 @@ async def test_admin_routes_need_an_admin_portal_token(
     ticket_id = (await start_chat(client, asha))["ticket"]["id"]
     admin_body, _ = await register_admin(client, app)
     app_token = bearer(admin_body["tokens"]["access_token"])  # the admin's mobile-app token
-    for path in (ADMIN_TICKETS, f"{ADMIN_TICKETS}/{ticket_id}", "/api/v1/admin/support/summary"):
+    for path in (
+        ADMIN_TICKETS,
+        f"{ADMIN_TICKETS}/{ticket_id}",
+        "/api/v1/admin/support/summary",
+        "/api/v1/admin/support/admins",
+    ):
         assert (await client.get(path)).status_code == 401
         assert (await client.get(path, headers=app_token)).status_code == 401
         assert (await client.get(path, headers=asha)).status_code == 401
+
+
+async def test_admins_to_assign_to(
+    client: AsyncClient, app: FastAPI, asha: Headers, admin: tuple[str, Headers]
+) -> None:
+    admin_id, admin_headers = admin
+    other, _ = await register_admin(
+        client, app, email="kiran@example.com", phone="9000000008", full_name="Kiran Admin"
+    )
+    people = await get(client, "/api/v1/admin/support/admins", admin_headers)
+    # Active admins only, by name: never customers.
+    assert people == [
+        {"id": other["user"]["id"], "full_name": "Kiran Admin"},
+        {"id": admin_id, "full_name": "Meera Admin"},
+    ]
 
 
 async def test_inbox_lists_and_filters(

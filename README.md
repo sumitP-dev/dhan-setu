@@ -195,6 +195,7 @@ Full interactive docs: http://localhost:8000/docs
 | POST | `/api/v1/support/tickets/{id}/handover` | Bearer | "Talk to a person": take the chat from the AI assistant |
 | GET | `/api/v1/admin/support/tickets?status=&handler=&assigned=any\|me\|unassigned&q=&limit=&offset=` | Admin | Support inbox, most recently active first (searches are logged) |
 | GET | `/api/v1/admin/support/summary` | Admin | Open chats, unassigned ones, and yours with unread messages |
+| GET | `/api/v1/admin/support/admins` | Admin | Active admins (id, name), to assign chats to |
 | GET | `/api/v1/admin/support/tickets/{id}` | Admin | One chat with customer and linked payment (each opening is logged) |
 | GET | `/api/v1/admin/support/tickets/{id}/messages?after_seq=` | Admin | Messages, with who wrote each |
 | POST | `/api/v1/admin/support/tickets/{id}/messages` | Admin | Reply; picks up an unassigned chat and takes it over from the AI assistant (logged) |

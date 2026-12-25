@@ -324,6 +324,14 @@ class SupportRepository:
             )
         )
 
+    async def list_active_admins(self) -> Sequence[User]:
+        rows = await self._session.scalars(
+            select(User)
+            .where(User.role == UserRole.ADMIN, User.status == UserStatus.ACTIVE)
+            .order_by(User.full_name, User.id)
+        )
+        return rows.all()
+
     # ---- Admin audit
 
     def add_audit(self, log: AdminAuditLog) -> None:

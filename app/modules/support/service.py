@@ -335,6 +335,10 @@ class SupportService:
         ticket = await self._ticket(ticket_id, for_update=True)
         ticket.admin_read_seq = max(ticket.admin_read_seq, min(seq, ticket.message_count))
 
+    async def admin_people(self) -> list[AdminSupportPerson]:
+        """Active admins, to assign chats to."""
+        return [_person(user) for user in await self._repository.list_active_admins()]
+
     async def admin_summary(self, admin: User) -> AdminSupportSummary:
         open_count, unassigned, mine_unread = await self._repository.admin_counts(admin.id)
         return AdminSupportSummary(open=open_count, unassigned=unassigned, mine_unread=mine_unread)
