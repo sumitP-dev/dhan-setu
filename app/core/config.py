@@ -20,6 +20,11 @@ KycProviderName = Literal["fake", "none"]
 # "fake": test billers, no money reaches anyone (refused in production).
 # "none": no provider set up yet; bill payments are unavailable.
 BbpsProviderName = Literal["fake", "none"]
+# "fake": magic account numbers, nobody's account is checked (refused in production).
+# "none": no provider set up yet; adding beneficiaries is unavailable.
+BankVerificationProviderName = Literal["fake", "none"]
+# "razorpay": Razorpay's free public IFSC API (no key). "fake": a few test branches.
+IfscDirectoryName = Literal["razorpay", "fake"]
 
 
 class Settings(BaseSettings):
@@ -126,6 +131,19 @@ class Settings(BaseSettings):
     # Most bill payments looked at in one run; the rest wait for the next one.
     bill_sweep_batch_size: int = Field(default=100, gt=0, le=1000)
 
+    # Beneficiaries (bank accounts a user pays). Each account is checked with the bank
+    # ("penny drop") before it can be saved; real checks cost money, so they're capped.
+    bank_verification_provider: BankVerificationProviderName = "fake"
+    bank_verifications_per_day: int = Field(default=10, gt=0, le=100)
+    # A passed check can be saved as a beneficiary for this long.
+    bank_verification_valid_minutes: int = Field(default=30, ge=5, le=1440)
+    max_beneficiaries_per_user: int = Field(default=50, gt=0, le=500)
+    ifsc_directory: IfscDirectoryName = "razorpay"
+    ifsc_timeout_seconds: float = Field(default=5, gt=0, le=30)
+    # IFSC lookups per user per hour (answers are cached, but this stops a script
+    # from walking every IFSC through us).
+    ifsc_lookups_per_hour: int = Field(default=60, gt=0, le=1000)
+
     # Customer support chat.
     # Chats a customer can have open (not resolved) at once.
     support_max_open_tickets: int = Field(default=5, gt=0, le=50)
@@ -184,6 +202,13 @@ class Settings(BaseSettings):
         except ValueError as error:
             msg = f"KYC_ENCRYPTION_KEY {error}"
             raise ValueError(msg) from error
+        return self
+
+    @model_validator(mode="after")
+    def _bank_verification_provider_is_safe(self) -> "Settings":
+        if self.bank_verification_provider == "fake" and self.environment == "production":
+            msg = "BANK_VERIFICATION_PROVIDER=fake is not allowed in production"
+            raise ValueError(msg)
         return self
 
     @model_validator(mode="after")

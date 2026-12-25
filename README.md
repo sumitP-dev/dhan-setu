@@ -184,6 +184,13 @@ Full interactive docs: http://localhost:8000/docs
 | POST | `/api/v1/bbps/payments/{id}/verify` | Bearer + KYC | Send checkout's payment id + signature; then the biller is paid |
 | GET | `/api/v1/bbps/payments?limit=&cursor=` | Bearer + KYC | Your bill payments, newest first |
 | GET | `/api/v1/bbps/payments/{id}` | Bearer + KYC | Bill payment status; checks the payment and the biller while unsettled |
+| GET | `/api/v1/beneficiaries/ifsc/{ifsc}` | Bearer + KYC | Bank and branch for an IFSC, and whether it takes IMPS/NEFT |
+| POST | `/api/v1/beneficiaries/verifications` | Bearer + KYC | Check a bank account (name, account number, IFSC) with the bank; passed or failed |
+| GET | `/api/v1/beneficiaries/verifications/{id}` | Bearer + KYC | One account check |
+| POST | `/api/v1/beneficiaries` | Bearer + KYC | Save a passed check (`verification_id`, optional `nickname`); 200 if already saved |
+| GET | `/api/v1/beneficiaries` | Bearer + KYC | Your beneficiaries, newest first |
+| GET | `/api/v1/beneficiaries/{id}` | Bearer + KYC | One beneficiary |
+| DELETE | `/api/v1/beneficiaries/{id}` | Bearer + KYC | Remove a beneficiary |
 | POST | `/api/v1/support/tickets` | Bearer | Start a support chat with its first message; optional `payment_id` (one of yours) |
 | GET | `/api/v1/support/tickets?limit=&offset=` | Bearer | Your chats, most recently active first, with unread counts |
 | GET | `/api/v1/support/summary` | Bearer | How many chats have replies you haven't seen |
@@ -441,6 +448,30 @@ shows each change, e.g. `Bill payment ...: processing (payment success) -> succe
 Trying it with the fake provider: any account works, and its last 4 characters pick
 what happens: `0000` no such account, `1111` nothing due, `2222` the biller refuses (the
 user is refunded), `3333` pending at first, then successful when checked again.
+
+### How adding a beneficiary works
+
+A beneficiary is a bank account the user pays. Paying one comes in a later phase.
+
+1. While the user types, `GET /beneficiaries/ifsc/{ifsc}` shows the bank and branch.
+   `IFSC_DIRECTORY=razorpay` (default) asks Razorpay's free public IFSC API (no key; only
+   the IFSC is sent). Answers are cached in Redis for 7 days, "no such IFSC" for a day.
+2. `POST /beneficiaries/verifications` checks the account with the bank ("penny drop")
+   through `BANK_VERIFICATION_PROVIDER` (`fake`, refused in production, or `none`). The
+   bank's name for the holder must match the name typed (titles, word order and initials
+   are allowed for; see `app/modules/beneficiaries/names.py`). Failed checks are recorded
+   and count towards `BANK_VERIFICATIONS_PER_DAY`, since real checks cost money. On a
+   mismatch the bank's name is neither returned nor kept.
+3. `POST /beneficiaries` with the check's `id` saves it, once, within
+   `BANK_VERIFICATION_VALID_MINUTES`. The same account (bank + number) is saved once.
+
+Account numbers are encrypted at rest with `KYC_ENCRYPTION_KEY`, each value bound to its
+row; responses only carry the last 4 digits.
+
+The fake provider picks the outcome from the account number's last 4 digits: `0000` no
+such account, `1111` closed or frozen, `2222` the bank doesn't answer (503), `3333`
+someone else's account (names won't match), `4444` the bank has an initial for the first
+name (partial match); anything else matches the name typed.
 
 ### Support chat
 

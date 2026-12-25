@@ -5,6 +5,7 @@ from app.modules.admin.models import AdminAuditLog
 from app.modules.admin_auth.models import AdminSession
 from app.modules.auth.models import OtpCode, RefreshToken
 from app.modules.bbps.models import BillFetch, BillPayment
+from app.modules.beneficiaries.models import BankAccountVerification, Beneficiary
 from app.modules.cards.models import Card, CardVerification
 from app.modules.kyc.models import (
     KycAccessLog,
@@ -21,7 +22,9 @@ from app.modules.webhooks.models import WebhookEvent
 __all__ = [
     "AdminAuditLog",
     "AdminSession",
+    "BankAccountVerification",
     "Base",
+    "Beneficiary",
     "BillFetch",
     "BillPayment",
     "Card",

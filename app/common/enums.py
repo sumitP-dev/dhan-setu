@@ -130,3 +130,18 @@ class SupportSender(StrEnum):
     AGENT = "agent"  # an admin
     AI = "ai"  # the AI assistant
     SYSTEM = "system"  # status notes, e.g. "marked as resolved"
+
+
+class BankVerificationStatus(StrEnum):
+    VERIFIED = "verified"  # the account exists and the name matches the bank's records
+    FAILED = "failed"  # see failure_code
+
+
+class NameMatch(StrEnum):
+    EXACT = "exact"  # same words, in any order
+    PARTIAL = "partial"  # e.g. initials ("A Verma" for "Asha Verma")
+
+
+class BeneficiaryStatus(StrEnum):
+    ACTIVE = "active"
+    REMOVED = "removed"  # deleted by the user; kept for past payments

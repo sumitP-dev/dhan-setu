@@ -16,6 +16,8 @@ from app.core.logging import configure_logging
 from app.core.redis import create_redis_client
 from app.modules.bbps.provider import create_bbps_provider
 from app.modules.bbps.sweeper import BillPaymentSweeper
+from app.modules.beneficiaries.ifsc import create_ifsc_directory
+from app.modules.beneficiaries.provider import create_bank_verification_provider
 from app.modules.kyc.dev_router import router as kyc_dev_router
 from app.modules.kyc.provider import create_kyc_provider
 from app.modules.notifications.service import ConsoleSmsSender
@@ -72,6 +74,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.payment_gateway.aclose()
         await app.state.kyc_provider.aclose()
         await app.state.bbps_provider.aclose()
+        await app.state.bank_verification_provider.aclose()
+        await app.state.ifsc_directory.aclose()
         if app.state.support_assistant_backend is not None:
             await app.state.support_assistant_backend.aclose()
         await app.state.redis.aclose()
@@ -101,6 +105,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.payment_gateway = create_payment_gateway(settings)
     app.state.kyc_provider = create_kyc_provider(settings)
     app.state.bbps_provider = create_bbps_provider(settings)
+    app.state.bank_verification_provider = create_bank_verification_provider(settings)
+    app.state.ifsc_directory = create_ifsc_directory(
+        settings.ifsc_directory, timeout_seconds=settings.ifsc_timeout_seconds
+    )
     app.state.support_assistant_backend = None
     app.state.support_assistant = None
     if settings.support_ai_enabled:

@@ -36,6 +36,8 @@ def make_settings(**overrides: Any) -> Settings:
         "jwt_secret_key": SecretStr(TEST_JWT_SECRET),
         "kyc_encryption_key": SecretStr(TEST_KYC_KEY),
         "bcrypt_rounds": 4,  # the minimum; keeps tests fast
+        # Tests never call Razorpay's IFSC API (its own tests use a MockTransport).
+        "ifsc_directory": "fake",
         # Responses include dev_otp, which register() below relies on.
         "debug": True,
     } | overrides
