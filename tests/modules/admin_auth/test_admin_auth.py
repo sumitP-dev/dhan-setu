@@ -449,6 +449,7 @@ def test_production_admin_settings(overrides: dict[str, Any], message: str) -> N
         "kyc_provider": "none",
         "bbps_provider": "none",
         "bank_verification_provider": "none",
+        "payout_provider": "none",
         "public_base_url": "https://api.dhansetu.example",
     }
     with pytest.raises(ValidationError, match=message):

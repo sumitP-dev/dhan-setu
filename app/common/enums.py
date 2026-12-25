@@ -145,3 +145,10 @@ class NameMatch(StrEnum):
 class BeneficiaryStatus(StrEnum):
     ACTIVE = "active"
     REMOVED = "removed"  # deleted by the user; kept for past payments
+
+
+class TransferStatus(StrEnum):
+    AWAITING_PAYMENT = "awaiting_payment"  # checkout not completed yet
+    PROCESSING = "processing"  # paid; the payout to the bank isn't confirmed yet
+    SUCCESS = "success"  # the beneficiary's bank credited the account (utr)
+    FAILED = "failed"  # failure_code says why; money taken is refunded

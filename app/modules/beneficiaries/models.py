@@ -1,10 +1,24 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.common.enums import BankVerificationStatus, BeneficiaryStatus, NameMatch
+from app.common.enums import (
+    BankVerificationStatus,
+    BeneficiaryStatus,
+    NameMatch,
+    TransferStatus,
+)
 from app.core.database import Base, TimestampMixin, UTCDateTime, UUIDPrimaryKeyMixin, str_enum
 
 _ACTIVE = text("status = 'active'")
@@ -90,3 +104,50 @@ class Beneficiary(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"Beneficiary(id={self.id!s}, status={self.status!s})"
+
+
+class BeneficiaryTransfer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Paying a beneficiary: the user pays us (a card or UPI payment), then we pay the
+    beneficiary's bank account. The bank account is only paid once that payment has
+    succeeded. The beneficiary's details are copied here, so the record stays as it was
+    even if the beneficiary is removed later."""
+
+    __tablename__ = "beneficiary_transfers"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_beneficiary_transfers_user_idempotency_key"
+        ),
+        CheckConstraint("amount_paise > 0", name="amount_positive"),
+        Index("ix_beneficiary_transfers_user_created", "user_id", "created_at"),
+        Index("ix_beneficiary_transfers_beneficiary_created", "beneficiary_id", "created_at"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    idempotency_key: Mapped[str] = mapped_column(String(64))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("payments.id", ondelete="RESTRICT"), unique=True
+    )
+    beneficiary_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("beneficiaries.id", ondelete="RESTRICT")
+    )
+    beneficiary_name: Mapped[str] = mapped_column(String(100))
+    bank_name: Mapped[str] = mapped_column(String(100))
+    ifsc: Mapped[str] = mapped_column(String(11))
+    account_last4: Mapped[str] = mapped_column(String(4))
+    amount_paise: Mapped[int] = mapped_column(BigInteger)
+    # Sent to the beneficiary's bank with the transfer (shows on their statement).
+    note: Mapped[str | None] = mapped_column(String(50))
+    status: Mapped[TransferStatus] = mapped_column(
+        str_enum(TransferStatus, length=24),
+        default=TransferStatus.AWAITING_PAYMENT,
+        server_default="awaiting_payment",
+    )
+    failure_code: Mapped[str | None] = mapped_column(String(64))
+    # The bank's reference (UTR) once the payout is confirmed.
+    utr: Mapped[str | None] = mapped_column(String(32), unique=True)
+    sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    def __repr__(self) -> str:
+        return f"BeneficiaryTransfer(id={self.id!s}, status={self.status!s})"

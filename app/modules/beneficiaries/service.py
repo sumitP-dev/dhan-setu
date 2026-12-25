@@ -79,6 +79,13 @@ def _beneficiary_context(beneficiary_id: uuid.UUID) -> str:
     return f"beneficiary:{beneficiary_id}:account_number"
 
 
+def decrypt_account_number(cipher: FieldCipher, beneficiary: Beneficiary) -> str:
+    """The full account number, for paying out (never sent to the app)."""
+    return cipher.decrypt(
+        beneficiary.account_number_encrypted, context=_beneficiary_context(beneficiary.id)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class SavedBeneficiary:
     beneficiary: Beneficiary
@@ -302,7 +309,4 @@ class BeneficiaryService:
 
     def account_number(self, beneficiary: Beneficiary) -> str:
         """The full account number, for paying out (never sent to the app)."""
-        return self._require_cipher().decrypt(
-            beneficiary.account_number_encrypted,
-            context=_beneficiary_context(beneficiary.id),
-        )
+        return decrypt_account_number(self._require_cipher(), beneficiary)

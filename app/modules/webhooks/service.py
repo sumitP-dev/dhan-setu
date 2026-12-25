@@ -21,6 +21,7 @@ from app.common.enums import WebhookEventStatus
 from app.common.exceptions import AppError, BadRequestError, InvalidInputError
 from app.core.database import utcnow
 from app.modules.bbps.service import BbpsService
+from app.modules.beneficiaries.transfers import TransferService
 from app.modules.cards.service import CardService
 from app.modules.payments.gateway import PaymentGateway
 from app.modules.payments.gateway.base import (
@@ -55,12 +56,14 @@ class RazorpayWebhookService:
         payments: PaymentService,
         cards: CardService,
         bills: BbpsService,
+        transfers: TransferService,
         gateway: PaymentGateway,
     ) -> None:
         self._session = session
         self._events = events
         self._payments = payments
         self._bills = bills
+        self._transfers = transfers
         self._cards = cards
         self._gateway = gateway
 
@@ -124,8 +127,10 @@ class RazorpayWebhookService:
             require_gateway_id(order_id, "order")
             payment = await self._payments.settle_order(order_id)
             if payment is not None:
-                # A bill's payment: once it has gone through, the biller is paid.
+                # A bill's or a transfer's payment: once it has gone through, the biller
+                # or the beneficiary's bank account is paid.
                 await self._bills.settle_payment(payment)
+                await self._transfers.settle_payment(payment)
             handled = payment is not None or await self._cards.settle_order(order_id)
             return self._outcome(handled, order_id)
 

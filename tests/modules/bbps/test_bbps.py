@@ -599,6 +599,7 @@ def test_the_fake_provider_is_refused_in_production() -> None:
         "public_base_url": "https://api.dhansetu.example",
         "kyc_provider": "none",
         "bank_verification_provider": "none",
+        "payout_provider": "none",
     }
     with pytest.raises(ValueError, match="BBPS_PROVIDER=fake"):
         make_settings(**production, bbps_provider="fake")

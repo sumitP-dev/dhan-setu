@@ -191,6 +191,10 @@ Full interactive docs: http://localhost:8000/docs
 | GET | `/api/v1/beneficiaries` | Bearer + KYC | Your beneficiaries, newest first |
 | GET | `/api/v1/beneficiaries/{id}` | Bearer + KYC | One beneficiary |
 | DELETE | `/api/v1/beneficiaries/{id}` | Bearer + KYC | Remove a beneficiary |
+| POST | `/api/v1/transfers` | Bearer + KYC + `Idempotency-Key` | Pay a beneficiary by card or UPI: transfer + checkout options |
+| POST | `/api/v1/transfers/{id}/verify` | Bearer + KYC | Send checkout's payment id + signature; then the bank account is paid |
+| GET | `/api/v1/transfers?limit=&cursor=` | Bearer + KYC | Your transfers, newest first |
+| GET | `/api/v1/transfers/{id}` | Bearer + KYC | Transfer status; checks the payment and the payout while unsettled |
 | POST | `/api/v1/support/tickets` | Bearer | Start a support chat with its first message; optional `payment_id` (one of yours) |
 | GET | `/api/v1/support/tickets?limit=&offset=` | Bearer | Your chats, most recently active first, with unread counts |
 | GET | `/api/v1/support/summary` | Bearer | How many chats have replies you haven't seen |
@@ -451,7 +455,7 @@ user is refunded), `3333` pending at first, then successful when checked again.
 
 ### How adding a beneficiary works
 
-A beneficiary is a bank account the user pays. Paying one comes in a later phase.
+A beneficiary is a bank account the user pays (see "How paying a beneficiary works").
 
 1. While the user types, `GET /beneficiaries/ifsc/{ifsc}` shows the bank and branch.
    `IFSC_DIRECTORY=razorpay` (default) asks Razorpay's free public IFSC API (no key; only
@@ -472,6 +476,32 @@ The fake provider picks the outcome from the account number's last 4 digits: `00
 such account, `1111` closed or frozen, `2222` the bank doesn't answer (503), `3333`
 someone else's account (names won't match), `4444` the bank has an initial for the first
 name (partial match); anything else matches the name typed.
+
+### How paying a beneficiary works
+
+Like a bill payment: the user pays us, then we pay the bank account. `PAYOUT_PROVIDER`
+picks the payout provider (code in `app/modules/beneficiaries/payout/`): `fake` (default;
+refused in production) or `none` (transfers can't be started, so no money is taken).
+
+1. `POST /transfers` with `beneficiary_id`, `amount_paise`, `method` (`card` + `card_id`,
+   or `upi`), an optional `note` (shown on the beneficiary's statement) and an
+   `Idempotency-Key` creates an ordinary payment and returns checkout options.
+   Limits (422): `transfer_daily_limit` (`TRANSFER_DAILY_LIMIT_PAISE` in 24 hours, failed
+   transfers don't count) and `new_beneficiary_limit` (`NEW_BENEFICIARY_LIMIT_PAISE` to a
+   beneficiary in its first `NEW_BENEFICIARY_HOURS`).
+2. `POST /transfers/{id}/verify` with checkout's result. Once the payment has succeeded,
+   the payout is sent with the transfer's id as its reference, so it's never paid twice.
+3. Statuses: `awaiting_payment -> processing -> success` (with the bank's `utr`), or
+   `failed`: `payment_failed` (no money taken) or `bank_rejected` (the user is refunded).
+   Polling, the payment's webhook and a background sweep (`app/modules/beneficiaries/
+   sweeper.py`, `TRANSFER_SWEEP_*`) finish transfers.
+
+A transfer copies the beneficiary's name, bank and last 4 digits, and still pays out if
+the beneficiary is removed after it was started.
+
+The fake payout provider picks the outcome from the account number's last 4 digits:
+`5555` the bank refuses (refund), `6666` pending until the next check, `7777` the first
+send gets no answer and is sent again; anything else is credited at once.
 
 ### Support chat
 

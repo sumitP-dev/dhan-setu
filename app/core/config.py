@@ -25,6 +25,9 @@ BbpsProviderName = Literal["fake", "none"]
 BankVerificationProviderName = Literal["fake", "none"]
 # "razorpay": Razorpay's free public IFSC API (no key). "fake": a few test branches.
 IfscDirectoryName = Literal["razorpay", "fake"]
+# "fake": magic account numbers, no money reaches anyone (refused in production).
+# "none": no payout provider set up yet; paying beneficiaries is unavailable.
+PayoutProviderName = Literal["fake", "none"]
 
 
 class Settings(BaseSettings):
@@ -144,6 +147,21 @@ class Settings(BaseSettings):
     # from walking every IFSC through us).
     ifsc_lookups_per_hour: int = Field(default=60, gt=0, le=1000)
 
+    # Paying beneficiaries: the user pays us (card or UPI), then we pay the beneficiary's
+    # bank account through the payout provider.
+    payout_provider: PayoutProviderName = "fake"
+    # Most a user can send to beneficiaries in 24 hours (transfers that haven't failed).
+    transfer_daily_limit_paise: int = Field(default=2_00_000_00, ge=100)  # ₹2,00,000
+    # For the first new_beneficiary_hours after a beneficiary is added, at most this much
+    # can be sent to it: a stolen login can't empty a card to a fresh account at once.
+    new_beneficiary_limit_paise: int = Field(default=25_000_00, ge=100)  # ₹25,000
+    new_beneficiary_hours: int = Field(default=24, ge=0, le=168)
+    # A background job finishes transfers nobody is watching (like bill payments).
+    transfer_sweep_enabled: bool = True
+    transfer_sweep_interval_seconds: int = Field(default=120, ge=10, le=3600)
+    transfer_sweep_min_age_seconds: int = Field(default=120, ge=0, le=3600)
+    transfer_sweep_batch_size: int = Field(default=100, gt=0, le=1000)
+
     # Customer support chat.
     # Chats a customer can have open (not resolved) at once.
     support_max_open_tickets: int = Field(default=5, gt=0, le=50)
@@ -208,6 +226,13 @@ class Settings(BaseSettings):
     def _bank_verification_provider_is_safe(self) -> "Settings":
         if self.bank_verification_provider == "fake" and self.environment == "production":
             msg = "BANK_VERIFICATION_PROVIDER=fake is not allowed in production"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _payout_provider_is_safe(self) -> "Settings":
+        if self.payout_provider == "fake" and self.environment == "production":
+            msg = "PAYOUT_PROVIDER=fake is not allowed in production"
             raise ValueError(msg)
         return self
 

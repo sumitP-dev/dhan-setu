@@ -12,6 +12,7 @@ PRODUCTION = {
     "kyc_provider": "none",
     "bbps_provider": "none",
     "bank_verification_provider": "none",
+    "payout_provider": "none",
     "public_base_url": "https://api.dhansetu.example",
 }
 
@@ -88,6 +89,7 @@ def test_live_keys_only_in_production_and_production_only_with_live_keys() -> No
                     "kyc_provider": "none",
                     "bbps_provider": "none",
                     "bank_verification_provider": "none",
+                    "payout_provider": "none",
                     "public_base_url": "https://x.example",
                 }
             )
@@ -97,6 +99,7 @@ def test_live_keys_only_in_production_and_production_only_with_live_keys() -> No
         "kyc_provider": "none",
         "bbps_provider": "none",
         "bank_verification_provider": "none",
+        "payout_provider": "none",
         "public_base_url": "https://api.dhansetu.example",
     }
     assert make_settings(**production).payment_gateway == "razorpay"
@@ -112,3 +115,8 @@ def test_razorpay_secrets_are_masked() -> None:
 def test_fake_bank_verification_is_refused_in_production() -> None:
     with pytest.raises(ValidationError, match="BANK_VERIFICATION_PROVIDER=fake"):
         make_settings(**(PRODUCTION | {"bank_verification_provider": "fake"}))
+
+
+def test_fake_payouts_are_refused_in_production() -> None:
+    with pytest.raises(ValidationError, match="PAYOUT_PROVIDER=fake"):
+        make_settings(**(PRODUCTION | {"payout_provider": "fake"}))

@@ -272,10 +272,9 @@ async def test_takes_at_most_one_batch_per_run(
 
 async def test_the_app_runs_the_sweep_in_the_background(app: FastAPI) -> None:
     async with app.router.lifespan_context(app):
-        tasks = app.state.background_tasks
-        assert [task.get_name() for task in tasks] == ["bill_payment_sweep"]
-        assert not tasks[0].done()
-    assert tasks[0].cancelled()
+        [task] = [t for t in app.state.background_tasks if t.get_name() == "bill_payment_sweep"]
+        assert not task.done()
+    assert task.cancelled()
 
 
 @pytest.mark.parametrize("overrides", [{"bill_sweep_enabled": False}, {"bbps_provider": "none"}])
@@ -284,7 +283,8 @@ async def test_the_sweep_can_be_turned_off(
 ) -> None:
     app.state.settings = settings.model_copy(update=overrides)
     async with app.router.lifespan_context(app):
-        assert app.state.background_tasks == []
+        names = [task.get_name() for task in app.state.background_tasks]
+        assert "bill_payment_sweep" not in names
 
 
 class AlwaysClaims:

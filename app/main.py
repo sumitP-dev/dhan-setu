@@ -17,7 +17,9 @@ from app.core.redis import create_redis_client
 from app.modules.bbps.provider import create_bbps_provider
 from app.modules.bbps.sweeper import BillPaymentSweeper
 from app.modules.beneficiaries.ifsc import create_ifsc_directory
+from app.modules.beneficiaries.payout import create_payout_provider
 from app.modules.beneficiaries.provider import create_bank_verification_provider
+from app.modules.beneficiaries.sweeper import TransferSweeper
 from app.modules.kyc.dev_router import router as kyc_dev_router
 from app.modules.kyc.provider import create_kyc_provider
 from app.modules.notifications.service import ConsoleSmsSender
@@ -44,6 +46,21 @@ def start_background_jobs(app: FastAPI) -> list[asyncio.Task[None]]:
             redis=app.state.redis,
         )
         tasks.append(asyncio.create_task(job, name="bill_payment_sweep"))
+    if settings.transfer_sweep_enabled and settings.payout_provider != "none":
+        transfer_sweeper = TransferSweeper(
+            session_factory=app.state.session_factory,
+            gateway=app.state.payment_gateway,
+            provider=app.state.payout_provider,
+            cipher=app.state.field_cipher,
+            settings=settings,
+        )
+        job = run_periodically(
+            "transfer_sweep",
+            transfer_sweeper.run,
+            interval_seconds=settings.transfer_sweep_interval_seconds,
+            redis=app.state.redis,
+        )
+        tasks.append(asyncio.create_task(job, name="transfer_sweep"))
     assistant: SupportAssistant | None = app.state.support_assistant
     if assistant is not None:
         job = run_periodically(
@@ -76,6 +93,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.bbps_provider.aclose()
         await app.state.bank_verification_provider.aclose()
         await app.state.ifsc_directory.aclose()
+        await app.state.payout_provider.aclose()
         if app.state.support_assistant_backend is not None:
             await app.state.support_assistant_backend.aclose()
         await app.state.redis.aclose()
@@ -106,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.kyc_provider = create_kyc_provider(settings)
     app.state.bbps_provider = create_bbps_provider(settings)
     app.state.bank_verification_provider = create_bank_verification_provider(settings)
+    app.state.payout_provider = create_payout_provider(settings)
     app.state.ifsc_directory = create_ifsc_directory(
         settings.ifsc_directory, timeout_seconds=settings.ifsc_timeout_seconds
     )
