@@ -2,9 +2,10 @@ import uuid
 from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, File, Query, UploadFile, status
 from fastapi.responses import RedirectResponse
 
+from app.common.exceptions import InvalidInputError
 from app.common.schemas import error_responses
 from app.core.config import AppSettings
 from app.modules.auth.dependencies import CurrentUser
@@ -24,6 +25,10 @@ router = APIRouter(prefix="/kyc", tags=["kyc"])
 
 _AUTH_ERRORS = (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
 _PROVIDER_ERRORS = (status.HTTP_502_BAD_GATEWAY, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+# A phone's front-camera JPEG is well under this; anything bigger isn't a selfie.
+MAX_SELFIE_PHOTO_BYTES = 8 * 1024 * 1024
+MIN_SELFIE_PHOTO_BYTES = 2 * 1024
 
 
 def _session_read(session: KycDigiLockerSession) -> DigiLockerSessionRead:
@@ -158,6 +163,37 @@ async def get_selfie(
     """Selfie result; checks liveness and the face match with the provider while the
     session is open. Poll after the SDK closes."""
     return _selfie_read(await service.get(user.id, selfie_id))
+
+
+@router.post(
+    "/selfie/{selfie_id}/photo",
+    responses=error_responses(
+        *_AUTH_ERRORS,
+        status.HTTP_404_NOT_FOUND,
+        status.HTTP_409_CONFLICT,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        *_PROVIDER_ERRORS,
+    ),
+)
+async def submit_selfie_photo(
+    selfie_id: uuid.UUID,
+    photo: Annotated[UploadFile, File(description="One JPEG from the front camera, at most 8 MB.")],
+    user: CurrentUser,
+    service: KycSelfieServiceDep,
+) -> SelfieSessionRead:
+    """For the app's own camera (instead of the provider's SDK): the selfie for an
+    open session. It's passed to the provider and not kept. Returns the result, like
+    GET /kyc/selfie/{id}. 409 selfie_session_closed if the session has ended."""
+    if photo.content_type != "image/jpeg":
+        raise InvalidInputError("Send the selfie as a JPEG.", code="selfie_photo_invalid")
+    data = await photo.read(MAX_SELFIE_PHOTO_BYTES + 1)
+    await photo.close()
+    if not MIN_SELFIE_PHOTO_BYTES <= len(data) <= MAX_SELFIE_PHOTO_BYTES:
+        raise InvalidInputError(
+            "That photo is too small or too large. Take the selfie again.",
+            code="selfie_photo_invalid",
+        )
+    return _selfie_read(await service.submit_photo(user.id, selfie_id, data))
 
 
 @router.post(

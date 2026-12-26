@@ -1,8 +1,10 @@
-"""The selfie step: the app runs the provider's selfie SDK, and the provider checks that
-a live person is in front of the camera and that the face matches the Aadhaar photo.
+"""The selfie step: the provider checks that a live person is in front of the camera and
+that the face matches the Aadhaar photo. The app either runs the provider's selfie SDK
+with a token, or takes the photo with its own camera and sends it here, and we pass it
+to the provider (never keeping it).
 
-The app never reports the result. It only gets a token to start the SDK and then asks
-us to check; we fetch the liveness and match score from the provider ourselves.
+The app never reports the result: we fetch the liveness and match score from the
+provider ourselves.
 """
 
 import uuid
@@ -17,6 +19,7 @@ from app.modules.kyc.models import KycSelfieSession
 from app.modules.kyc.provider.base import (
     KycProvider,
     KycProviderUnavailableError,
+    KycSessionNotFoundError,
     SelfieResult,
     SelfieStatus,
 )
@@ -115,6 +118,26 @@ class KycSelfieService:
                 await self._apply(selfie, result)
                 await self._repository.flush()
         return selfie
+
+    async def submit_photo(
+        self, user_id: uuid.UUID, selfie_id: uuid.UUID, photo: bytes
+    ) -> KycSelfieSession:
+        """The app's own camera photo for an open session, passed to the provider (and
+        not kept), then the result as get() gives it."""
+        selfie = await self._repository.get_selfie(selfie_id, user_id, for_update=True)
+        if selfie is None:
+            raise NotFoundError("Selfie session not found", code="kyc_session_not_found")
+        if selfie.status is not SelfieStatus.PENDING or selfie.expires_at <= utcnow():
+            raise ConflictError(
+                "This selfie session has ended. Start again.", code="selfie_session_closed"
+            )
+        try:
+            await self._provider.submit_selfie_photo(selfie.provider_session_id, photo)
+        except KycSessionNotFoundError as error:
+            raise ConflictError(
+                "This selfie session has ended. Start again.", code="selfie_session_closed"
+            ) from error
+        return await self.get(user_id, selfie_id)
 
     async def _apply(self, selfie: KycSelfieSession, result: SelfieResult) -> None:
         selfie.is_live = result.is_live

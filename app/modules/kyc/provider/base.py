@@ -213,6 +213,13 @@ class KycProvider(Protocol):
 
     async def fetch_selfie_result(self, session_id: str) -> SelfieResult: ...
 
+    async def submit_selfie_photo(self, session_id: str, photo: bytes) -> None:
+        """For an app that takes the selfie with its own camera instead of the
+        provider's SDK: one JPEG for an open session. The provider checks liveness and
+        the match itself; read the outcome with fetch_selfie_result(). The photo is
+        passed through, never kept."""
+        ...
+
     def verify_webhook_signature(self, body: bytes, signature: str | None) -> bool: ...
 
     async def aclose(self) -> None: ...

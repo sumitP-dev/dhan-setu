@@ -40,6 +40,9 @@ class UnavailableKycProvider:
     async def fetch_selfie_result(self, session_id: str) -> SelfieResult:
         _unavailable()
 
+    async def submit_selfie_photo(self, session_id: str, photo: bytes) -> None:
+        _unavailable()
+
     def verify_webhook_signature(self, body: bytes, signature: str | None) -> bool:
         return False
 

@@ -147,6 +147,7 @@ Full interactive docs: http://localhost:8000/docs
 | GET | `/api/v1/kyc/digilocker/callback?state=` | - (one-time `state`) | DigiLocker sends the browser here; redirects to the app with the outcome |
 | POST | `/api/v1/kyc/pan` | Bearer | PAN typed in, when it isn't in DigiLocker or didn't match |
 | POST | `/api/v1/kyc/selfie` | Bearer | Start (or reuse the open) selfie session: returns `sdk_token` for the provider's SDK |
+| POST | `/api/v1/kyc/selfie/{id}/photo` | Bearer | The selfie from the app's own camera (multipart `photo`, a JPEG of 2 KB–8 MB): passed to the provider, never stored; returns the result |
 | GET | `/api/v1/kyc/selfie/{id}` | Bearer | Selfie result (liveness + match with the Aadhaar photo); checks with the provider while open |
 | POST | `/api/v1/kyc/submit` | Bearer | Send for review once every step is done: status becomes `pending_review` |
 | POST | `/api/v1/admin/auth/login` | `X-Admin-Client` | Admin portal step 1: email + password of an admin; texts a code |
@@ -243,7 +244,9 @@ How documents are collected:
    (`KYC_ENCRYPTION_KEY`), Aadhaar last 4 digits, a masked PAN and a keyed PAN hash.
    Never stored: the full Aadhaar number, the Aadhaar XML, photos.
 5. Selfie (`next_step` = `selfie`): `POST /kyc/selfie` returns an `sdk_token`; the app
-   runs the provider's selfie SDK, then polls `GET /kyc/selfie/{id}`. The backend fetches
+   takes the selfie (today with its own front camera, sent to `POST /kyc/selfie/{id}/photo`
+   and passed straight to the provider without being stored; later possibly the
+   provider's selfie SDK with the `sdk_token`), then polls `GET /kyc/selfie/{id}`. The backend fetches
    the result itself: the person must be live and the face-match score against the Aadhaar
    photo at least `KYC_SELFIE_MIN_MATCH_SCORE` (default 80). Running DigiLocker again
    clears a passed selfie, since the photo may have changed. Then `next_step` is `submit`.
@@ -276,9 +279,10 @@ it would from DigiLocker. The fake shares Aadhaar for "Asha Verma" (born 17 May 
 session gets its own test PAN (`ASHPV` + 4 digits + a letter, shown on the page), because
 one PAN per account applies; **Allow** shares it, and after **Allow without PAN** you can
 type it in the app.
-The app's development build has its own stand-in for the selfie SDK. It reports the chosen
-outcome (`pass`, `low_match`, `not_live`, `no_face`) to `POST /api/v1/kyc/dev/selfie/{sdk_token}`,
-then the app asks `GET /kyc/selfie/{id}` as usual.
+The fake provider passes any JPEG sent to `POST /kyc/selfie/{id}/photo` (live, match score
+92.5) and fails anything else with `face_not_detected`. To try the other outcomes without a
+camera, `POST /api/v1/kyc/dev/selfie/{sdk_token}?outcome=pass|low_match|not_live|no_face`
+still works.
 
 ### Admin portal sign-in
 

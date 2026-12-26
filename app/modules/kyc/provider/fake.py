@@ -34,6 +34,8 @@ from app.modules.kyc.provider.base import (
 from app.modules.payments.gateway.signatures import hmac_sha256_hex, signature_matches
 
 SESSION_TTL = timedelta(minutes=15)
+# Every JPEG starts with these bytes (the start-of-image marker).
+JPEG_START = b"\xff\xd8\xff"
 # Where consent links point unless the app serves its own fake DigiLocker page.
 DEFAULT_CONSENT_BASE_URL = "https://digilocker.fake.local/consent"
 MAX_MATCH_SCORE = 100
@@ -222,6 +224,18 @@ class FakeKycProvider:
         if entry.result.status is SelfieStatus.PENDING and entry.session.expires_at <= _now():
             entry.result = replace(entry.result, status=SelfieStatus.EXPIRED)
         return entry.result
+
+    async def submit_selfie_photo(self, session_id: str, photo: bytes) -> None:
+        """Nobody's face is checked: any JPEG passes as a live selfie that matches, and
+        anything else is "no face found". Nothing is kept."""
+        self._check_available()
+        entry = self._selfie_entry(session_id)
+        if entry.result.status is not SelfieStatus.PENDING or entry.session.expires_at <= _now():
+            raise KycSessionNotFoundError
+        if photo.startswith(JPEG_START):
+            self.complete_selfie(session_id)
+        else:
+            self.fail_selfie(session_id, "face_not_detected")
 
     def complete_selfie(
         self, session_id: str, *, is_live: bool = True, match_score: float = 92.5
