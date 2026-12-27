@@ -157,10 +157,11 @@ async def test_an_expired_session_takes_no_photo(
 
     response = await send_photo(client, headers, selfie["id"])
 
-    assert response.status_code == 409
-    assert error_code(response) == "selfie_session_closed"
-    result = await poll_selfie(client, headers, selfie["id"])
+    # The provider's session timed out: this one ends, and Start again makes a new one.
+    assert response.status_code == 200, response.text
+    result = response.json()
     assert (result["status"], result["failure_reason"]) == ("expired", "session_expired")
+    assert (await send_photo(client, headers, selfie["id"])).status_code == 409
 
 
 @pytest.mark.usefixtures("ready")
@@ -195,3 +196,71 @@ async def test_needs_sign_in(client: AsyncClient) -> None:
         f"{SELFIE}/{some_id}/photo", files={"photo": ("s.jpg", JPEG, "image/jpeg")}
     )
     assert response.status_code == 401
+
+
+# ---- The provider forgets (the fake on a restarted server, or a provider purging sessions)
+
+
+def restart(provider: FakeKycProvider) -> None:
+    """What a server restart does to the in-memory fake."""
+    provider.digilocker.clear()
+    provider.selfies.clear()
+
+
+@pytest.mark.usefixtures("ready")
+async def test_after_a_restart_the_selfie_still_starts_and_passes(
+    client: AsyncClient, headers: Headers, provider: FakeKycProvider
+) -> None:
+    restart(provider)
+
+    selfie = await start_selfie(client, headers)
+    response = await send_photo(client, headers, selfie["id"])
+
+    assert response.json()["status"] == "completed"
+    assert (await kyc(client, headers))["next_step"] == "submit"
+
+
+@pytest.mark.usefixtures("ready")
+async def test_a_forgotten_open_session_is_replaced_on_start(
+    client: AsyncClient, headers: Headers, provider: FakeKycProvider
+) -> None:
+    old = await start_selfie(client, headers)
+    restart(provider)
+
+    new = await start_selfie(client, headers)
+
+    assert new["id"] != old["id"]
+    assert new["sdk_token"] != old["sdk_token"]
+    stale = await poll_selfie(client, headers, old["id"])
+    assert (stale["status"], stale["failure_reason"]) == ("expired", "session_expired")
+    assert (await send_photo(client, headers, new["id"])).json()["status"] == "completed"
+
+
+@pytest.mark.usefixtures("ready")
+async def test_a_photo_for_a_forgotten_session_ends_it_so_start_again_works(
+    client: AsyncClient, headers: Headers, provider: FakeKycProvider
+) -> None:
+    selfie = await start_selfie(client, headers)
+    restart(provider)
+
+    response = await send_photo(client, headers, selfie["id"])
+
+    assert response.status_code == 200, response.text
+    ended = response.json()
+    assert (ended["status"], ended["failure_reason"]) == ("expired", "session_expired")
+    assert ended["failure_message"]
+    again = await start_selfie(client, headers)
+    assert again["id"] != selfie["id"]
+    assert (await send_photo(client, headers, again["id"])).json()["status"] == "completed"
+
+
+@pytest.mark.usefixtures("ready")
+async def test_polling_a_forgotten_session_ends_it(
+    client: AsyncClient, headers: Headers, provider: FakeKycProvider
+) -> None:
+    selfie = await start_selfie(client, headers)
+    provider.selfies.clear()
+
+    result = await poll_selfie(client, headers, selfie["id"])
+
+    assert (result["status"], result["failure_reason"]) == ("expired", "session_expired")

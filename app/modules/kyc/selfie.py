@@ -73,7 +73,9 @@ class KycSelfieService:
             user_id, profile.digilocker_session_id, now
         )
         if open_selfie is not None:
-            return open_selfie, self._decrypt_token(cipher, open_selfie)
+            if await self._provider_still_has(open_selfie):
+                return open_selfie, self._decrypt_token(cipher, open_selfie)
+            await self._repository.flush()
         if (
             await self._repository.count_selfies_since(user_id, now - timedelta(days=1))
             >= self._settings.kyc_selfie_attempts_per_day
@@ -113,7 +115,12 @@ class KycSelfieService:
         if selfie is None:
             raise NotFoundError("Selfie session not found", code="kyc_session_not_found")
         if selfie.status is SelfieStatus.PENDING:
-            result = await self._provider.fetch_selfie_result(selfie.provider_session_id)
+            try:
+                result = await self._provider.fetch_selfie_result(selfie.provider_session_id)
+            except KycSessionNotFoundError:
+                self._forgotten(selfie)
+                await self._repository.flush()
+                return selfie
             if result.status is not SelfieStatus.PENDING:
                 await self._apply(selfie, result)
                 await self._repository.flush()
@@ -133,11 +140,27 @@ class KycSelfieService:
             )
         try:
             await self._provider.submit_selfie_photo(selfie.provider_session_id, photo)
-        except KycSessionNotFoundError as error:
-            raise ConflictError(
-                "This selfie session has ended. Start again.", code="selfie_session_closed"
-            ) from error
+        except KycSessionNotFoundError:
+            # The provider no longer has it: it ends here, and Start again makes a new one.
+            self._forgotten(selfie)
+            await self._repository.flush()
+            return selfie
         return await self.get(user_id, selfie_id)
+
+    async def _provider_still_has(self, selfie: KycSelfieSession) -> bool:
+        """Whether the provider still knows this open session. One it has dropped (a
+        provider may purge sessions; the fake forgets them when the server restarts) is
+        marked expired instead of being handed out again."""
+        try:
+            await self._provider.fetch_selfie_result(selfie.provider_session_id)
+        except KycSessionNotFoundError:
+            self._forgotten(selfie)
+            return False
+        return True
+
+    def _forgotten(self, selfie: KycSelfieSession) -> None:
+        selfie.completed_at = utcnow()
+        self._fail(selfie, SelfieStatus.EXPIRED, "session_expired")
 
     async def _apply(self, selfie: KycSelfieSession, result: SelfieResult) -> None:
         selfie.is_live = result.is_live

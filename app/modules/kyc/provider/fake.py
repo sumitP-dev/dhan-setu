@@ -203,8 +203,14 @@ class FakeKycProvider:
     ) -> SelfieSession:
         self._check_available()
         require_reference(reference)
-        digilocker = await self.fetch_digilocker_result(digilocker_session_id)
-        if digilocker.status is not DigiLockerStatus.COMPLETED:
+        try:
+            digilocker = await self.fetch_digilocker_result(digilocker_session_id)
+        except KycSessionNotFoundError:
+            # This fake keeps sessions in memory, so a restart (e.g. staging waking from
+            # sleep) forgets them. The backend only asks after its own record shows
+            # DigiLocker finished, so carry on as if it were still here.
+            digilocker = None
+        if digilocker is not None and digilocker.status is not DigiLockerStatus.COMPLETED:
             # The selfie is matched against the Aadhaar photo, so DigiLocker comes first.
             raise KycProviderError(code="digilocker_not_completed")
         session_id = _new_id("sfs")
